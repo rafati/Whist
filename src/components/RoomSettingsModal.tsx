@@ -34,7 +34,7 @@ export const TIMING_PRESET_BLITZ: RoomTimingSettings = {
   humanPlayCardTimeSeconds: 8,
   botBidDelaySeconds: 1.0,
   botDeclareDelaySeconds: 1.0,
-  botPlayCardDelaySeconds: 0.5,
+  botPlayCardDelaySeconds: 0.2,
   trickReviewDelaySeconds: 0.5,
 };
 
@@ -44,7 +44,7 @@ export const TIMING_PRESET_STANDARD: RoomTimingSettings = {
   humanPlayCardTimeSeconds: 15,
   botBidDelaySeconds: 2.5,
   botDeclareDelaySeconds: 2.5,
-  botPlayCardDelaySeconds: 1.0,
+  botPlayCardDelaySeconds: 0.2,
   trickReviewDelaySeconds: 0.8,
 };
 
@@ -478,8 +478,8 @@ export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
                 className="w-full accent-amber-500 h-1.5 bg-slate-800 rounded-lg cursor-pointer disabled:opacity-50"
               />
               <div className="flex justify-between text-[9px] text-slate-500 font-mono">
-                <span>Instant: 0.2s</span>
-                <span>Default: 1.0s</span>
+                <span>Default: 0.2s</span>
+                <span>2.5s</span>
                 <span>5.0s</span>
               </div>
             </div>

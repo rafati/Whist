@@ -24,7 +24,7 @@ assert(DEFAULT_ROOM_TIMING_SETTINGS.humanDeclareTimeSeconds === 20, 'Default hum
 assert(DEFAULT_ROOM_TIMING_SETTINGS.humanPlayCardTimeSeconds === 15, 'Default human play card time is 15s');
 assert(DEFAULT_ROOM_TIMING_SETTINGS.botBidDelaySeconds === 2.5, 'Default bot bid delay is 2.5s');
 assert(DEFAULT_ROOM_TIMING_SETTINGS.botDeclareDelaySeconds === 2.5, 'Default bot declare delay is 2.5s');
-assert(DEFAULT_ROOM_TIMING_SETTINGS.botPlayCardDelaySeconds === 1.0, 'Default bot play delay is 1.0s');
+assert(DEFAULT_ROOM_TIMING_SETTINGS.botPlayCardDelaySeconds === 0.2, 'Default bot play delay is 0.2s');
 assert(DEFAULT_ROOM_TIMING_SETTINGS.trickReviewDelaySeconds === 0.8, 'Default trick review delay is 0.8s');
 
 // Test 2: Custom per-room timing settings independence
@@ -52,7 +52,7 @@ const roomB_settings: RoomTimingSettings = {
 assert(roomA_settings.humanBidTimeSeconds !== roomB_settings.humanBidTimeSeconds, 'Room A blitz timing is isolated from Room B relaxed timing');
 assert(roomA_settings.botPlayCardDelaySeconds === 0.5, 'Room A bot plays rapidly (0.5s)');
 assert(roomB_settings.botPlayCardDelaySeconds === 2.0, 'Room B bot plays slowly (2.0s)');
-assert(DEFAULT_ROOM_TIMING_SETTINGS.botPlayCardDelaySeconds === 1.0, 'Global default remains untouched');
+assert(DEFAULT_ROOM_TIMING_SETTINGS.botPlayCardDelaySeconds === 0.2, 'Global default remains untouched');
 
 // Test 3: Clamping & range validation
 console.log('\n--- Test 3: Delay Range Clamping ---');
@@ -63,7 +63,7 @@ function sanitizeTimingSettings(input: Partial<RoomTimingSettings>): RoomTimingS
     humanPlayCardTimeSeconds: Math.min(120, Math.max(5, Number(input.humanPlayCardTimeSeconds) || 15)),
     botBidDelaySeconds: Math.min(15, Math.max(0.2, Number(input.botBidDelaySeconds) || 2.5)),
     botDeclareDelaySeconds: Math.min(15, Math.max(0.2, Number(input.botDeclareDelaySeconds) || 2.5)),
-    botPlayCardDelaySeconds: Math.min(10, Math.max(0.2, Number(input.botPlayCardDelaySeconds) || 1.0)),
+    botPlayCardDelaySeconds: Math.min(10, Math.max(0.2, Number(input.botPlayCardDelaySeconds) || 0.2)),
     trickReviewDelaySeconds: Math.min(5, Math.max(0.2, Number(input.trickReviewDelaySeconds) || 0.8)),
   };
 }

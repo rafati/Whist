@@ -175,7 +175,7 @@ export interface RoomTimingSettings {
   // Bot thinking delays (seconds before bot acts)
   botBidDelaySeconds: number;        // default: 2.5s (range: 0.2s - 10s)
   botDeclareDelaySeconds: number;    // default: 2.5s (range: 0.2s - 10s)
-  botPlayCardDelaySeconds: number;   // default: 1.0s (range: 0.2s - 6s)
+  botPlayCardDelaySeconds: number;   // default: 0.2s (range: 0.2s - 6s)
 
   // Visual trick review pause (seconds completed trick stays on felt before being swept)
   trickReviewDelaySeconds: number;   // default: 0.8s (range: 0.3s - 3s)
@@ -187,7 +187,7 @@ export const DEFAULT_ROOM_TIMING_SETTINGS: RoomTimingSettings = {
   humanPlayCardTimeSeconds: 15,
   botBidDelaySeconds: 2.5,
   botDeclareDelaySeconds: 2.5,
-  botPlayCardDelaySeconds: 1.0,
+  botPlayCardDelaySeconds: 0.2,
   trickReviewDelaySeconds: 0.8,
 };
 

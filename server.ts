@@ -398,7 +398,7 @@ function scheduleBotActionIfNeeded(roomId: string) {
   const botDeclareDelayMs = Math.max(200, Math.round((timings.botDeclareDelaySeconds ?? 2.5) * 1000));
   const humanDeclareTimeoutMs = Math.max(5000, Math.round((timings.humanDeclareTimeSeconds ?? 20) * 1000));
 
-  const botPlayDelayMs = Math.max(200, Math.round((timings.botPlayCardDelaySeconds ?? 1.0) * 1000));
+  const botPlayDelayMs = Math.max(200, Math.round((timings.botPlayCardDelaySeconds ?? 0.2) * 1000));
   const humanPlayTimeoutMs = Math.max(3000, Math.round((timings.humanPlayCardTimeSeconds ?? 15) * 1000));
 
   // 1. Bidding Turn: custom bot delay vs custom human timeout
@@ -1392,7 +1392,7 @@ wss.on('connection', (ws) => {
           humanPlayCardTimeSeconds: Math.min(120, Math.max(5, Number(s.humanPlayCardTimeSeconds) || 15)),
           botBidDelaySeconds: Math.min(15, Math.max(0.2, Number(s.botBidDelaySeconds) || 2.5)),
           botDeclareDelaySeconds: Math.min(15, Math.max(0.2, Number(s.botDeclareDelaySeconds) || 2.5)),
-          botPlayCardDelaySeconds: Math.min(10, Math.max(0.2, Number(s.botPlayCardDelaySeconds) || 1.0)),
+          botPlayCardDelaySeconds: Math.min(10, Math.max(0.2, Number(s.botPlayCardDelaySeconds) || 0.2)),
           trickReviewDelaySeconds: Math.min(5, Math.max(0.2, Number(s.trickReviewDelaySeconds) || 0.8)),
         };
 
