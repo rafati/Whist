@@ -94,20 +94,42 @@ export function extractBeliefState(gameState: GameState): Record<Seat, PlayerBel
     East: { voids: { S: false, H: false, D: false, C: false }, minHCP: 0, maxHCP: 37, isBalanced: false, bidSuit: null, isNtBidder: false, isSuitBidder: false, isPasser: false },
   };
 
-  // 1. Analyze Bidding History for minimum HCP and shape clues
+  // 1. Analyze Bidding History for minimum HCP and shape clues (Convention-Aware)
   let openingBidSeen = false;
-  for (const bid of gameState.bids || []) {
+  const bidsList = gameState.bids || [];
+  for (let i = 0; i < bidsList.length; i++) {
+    const bid = bidsList[i];
+    const isTurn1 = i === 0;
+    const isTurn2 = i === 1;
     if (bid.type === 'bid' && bid.level) {
       openingBidSeen = true;
+      const seatTeam = getTeam(bid.seat);
+      const seatScore = gameState.matchScores?.[seatTeam] ?? 0;
+
+      // Turn 1 2 Suit is a VERY WEAK preemptive blocker (unless score >= 8 deceptive clincher)
+      if (isTurn1 && bid.contractType === 'Suit' && bid.level === 2 && seatScore < 8) {
+        beliefs[bid.seat].isPasser = true;
+        beliefs[bid.seat].isSuitBidder = false;
+        beliefs[bid.seat].minHCP = 0;
+        beliefs[bid.seat].maxHCP = 7;
+        continue;
+      }
+
       beliefs[bid.seat].isPasser = false;
       if (bid.contractType === 'NT') {
         beliefs[bid.seat].isNtBidder = true;
         beliefs[bid.seat].isBalanced = true;
         beliefs[bid.seat].minHCP = Math.max(beliefs[bid.seat].minHCP, bid.level >= 2 ? 16 : 14);
-        beliefs[bid.seat].maxHCP = bid.level === 1 ? 17 : bid.level === 2 ? 20 : 37;
+        beliefs[bid.seat].maxHCP = bid.level === 1 ? 18 : bid.level === 2 ? 22 : 37;
       } else {
         beliefs[bid.seat].isSuitBidder = true;
-        if (bid.level >= 2) {
+        if (isTurn1 && bid.level === 1) {
+          // Turn 1 1 Suit = All 4 suits controlled (strong hand)
+          beliefs[bid.seat].minHCP = Math.max(beliefs[bid.seat].minHCP, 11);
+        } else if (isTurn2 && bid.level === 2) {
+          // Turn 2 2 Suit = Very good hand
+          beliefs[bid.seat].minHCP = Math.max(beliefs[bid.seat].minHCP, 12);
+        } else if (bid.level >= 3) {
           beliefs[bid.seat].minHCP = Math.max(beliefs[bid.seat].minHCP, 13);
         } else {
           beliefs[bid.seat].minHCP = Math.max(beliefs[bid.seat].minHCP, 10);
@@ -995,6 +1017,13 @@ export function interpretPartnerCount(
   return 'unknown';
 }
 
+/**
+ * Convention #11 (BIDDING_CONVENTIONS.md Section 6):
+ * Void Discard = Lowest Card from Worst Suit ("Do Not Play This Suit").
+ * - Always discards the LOWEST card of the player's weakest/worst safe suit.
+ * - First void discard of the round specifically signals partner to AVOID that suit.
+ * - Strictly preserves Ace/master cards and K-x / Q-x-x guards via 4-tier safety pools.
+ */
 export function getSuitPreferenceDiscard(
   gameState: GameState,
   seat: Seat,
@@ -1005,7 +1034,6 @@ export function getSuitPreferenceDiscard(
 
   const ledSuit = gameState.currentTrick?.[0]?.card.suit;
   const candidateSuits = SUITS.filter((s) => s !== ledSuit && (trumpSuit === 'NT' || s !== trumpSuit));
-  const suitRankOrder: Record<Suit, number> = { S: 4, H: 3, D: 2, C: 1 };
 
   // Filter strictly to non-trump cards whenever any non-trump legal cards exist
   const nonTrumpLegal = legalCards.filter((c) => trumpSuit === 'NT' || c.suit !== trumpSuit);
@@ -1049,20 +1077,6 @@ export function getSuitPreferenceDiscard(
       ? tier3NonMasterHonors
       : pool;
 
-  // Determine preferred suit for the partnership (strongest suit to lead/protect)
-  let preferredSuit: Suit | null = null;
-  let maxSuitScore = -999;
-
-  for (const s of candidateSuits) {
-    const inSuit = cardsInSuit(s);
-    const hcp = calculateHCP(inSuit);
-    const score = inSuit.length * 2 + hcp * 3;
-    if (score > maxSuitScore) {
-      maxSuitScore = score;
-      preferredSuit = s;
-    }
-  }
-
   // Only pick discard suits that ACTUALLY HAVE a card in safePool!
   const discardableSuits = candidateSuits.filter((s) => safePool.some((c) => c.suit === s));
   if (discardableSuits.length === 0) {
@@ -1070,73 +1084,79 @@ export function getSuitPreferenceDiscard(
     return sorted[0];
   }
 
-  // Choose weakest non-preferred suit from discardableSuits (prefer not discarding from preferredSuit)
-  const nonPreferredSuits = discardableSuits.filter((s) => s !== preferredSuit);
-  const suitsToConsider = nonPreferredSuits.length > 0 ? nonPreferredSuits : discardableSuits;
-  suitsToConsider.sort((a, b) => {
-    const scoreA = calculateHCP(cardsInSuit(a)) * 3 + cardsInSuit(a).length;
-    const scoreB = calculateHCP(cardsInSuit(b)) * 3 + cardsInSuit(b).length;
-    return scoreA - scoreB; // Discard from weakest suit first
+  // Evaluate each suit's strength (honors + length + master presence) and discard from the WORST suit.
+  // If we already made a first void discard and still hold safe cards in that worst suit, keep shedding from it.
+  const priorFirstDiscard = getFirstVoidDiscardedSuit(gameState, seat, trumpSuit);
+  const suitStrength = (s: Suit): number => {
+    const inS = cardsInSuit(s);
+    const hcp = calculateHCP(inS);
+    const hasMaster = inS.some((c) => isCardMaster(c));
+    return hcp * 3 + inS.length * 1.5 + (hasMaster ? 4 : 0);
+  };
+
+  const suitsToConsider = [...discardableSuits].sort((a, b) => {
+    // Prefer continuing to discard from our already-signaled worst suit if still safe
+    if (priorFirstDiscard && a === priorFirstDiscard && b !== priorFirstDiscard) return -1;
+    if (priorFirstDiscard && b === priorFirstDiscard && a !== priorFirstDiscard) return 1;
+    return suitStrength(a) - suitStrength(b); // Weakest / worst suit first
   });
 
-  const discardSuit = suitsToConsider[0];
-  const cardsInDiscardSuit = safePool.filter((c) => c.suit === discardSuit);
-
-  const otherSideSuits = candidateSuits.filter((s) => s !== discardSuit);
-  if (otherSideSuits.length === 0) {
-    const sorted = [...cardsInDiscardSuit].sort((a, b) => RANK_VALUES[a.rank] - RANK_VALUES[b.rank]);
-    return sorted[0];
-  }
-
-  const higherSuit = otherSideSuits.reduce(
-    (prev, curr) => (suitRankOrder[curr] > suitRankOrder[prev] ? curr : prev),
-    otherSideSuits[0]
-  );
-  const isHighPreference = preferredSuit === higherSuit;
-
-  const spotCards = cardsInDiscardSuit.filter((c) => RANK_VALUES[c.rank] <= 10);
-  if (spotCards.length > 0) {
-    spotCards.sort((a, b) => RANK_VALUES[b.rank] - RANK_VALUES[a.rank]);
-    // High spot (>= 7) signals preference for the higher-ranking outside suit
-    // Low spot (<= 5) signals preference for the lower-ranking outside suit
-    return isHighPreference ? spotCards[0] : spotCards[spotCards.length - 1];
-  }
-
-  cardsInDiscardSuit.sort((a, b) => RANK_VALUES[a.rank] - RANK_VALUES[b.rank]);
-  return cardsInDiscardSuit[0];
+  const worstSuit = suitsToConsider[0];
+  const cardsInWorstSuit = safePool.filter((c) => c.suit === worstSuit);
+  // ALWAYS discard the LOWEST card of the worst suit!
+  cardsInWorstSuit.sort((a, b) => RANK_VALUES[a.rank] - RANK_VALUES[b.rank]);
+  return cardsInWorstSuit[0];
 }
 
+/**
+ * Returns the VERY FIRST suit discarded by `targetSeat` when void in the led suit
+ * (excluding trump ruffs). Per BIDDING_CONVENTIONS.md Section 6, the first void discard
+ * is the primary signal of a player's worst / least-wanted suit.
+ */
+export function getFirstVoidDiscardedSuit(
+  gameState: GameState,
+  targetSeat: Seat,
+  trumpSuit: TrumpSuit
+): Suit | null {
+  for (let t = 0; t < (gameState.tricksHistory?.length || 0); t++) {
+    const trick = gameState.tricksHistory[t];
+    const play = trick.cards.find((p) => p.seat === targetSeat);
+    if (!play) continue;
+    if (play.card.suit !== trick.ledSuit && (trumpSuit === 'NT' || play.card.suit !== trumpSuit)) {
+      return play.card.suit;
+    }
+  }
+  if (gameState.currentTrick && gameState.currentTrick.length > 1) {
+    const ledSuit = gameState.currentTrick[0].card.suit;
+    const play = gameState.currentTrick.find((p) => p.seat === targetSeat);
+    if (play && play.card.suit !== ledSuit && (trumpSuit === 'NT' || play.card.suit !== trumpSuit)) {
+      return play.card.suit;
+    }
+  }
+  return null;
+}
+
+/**
+ * Returns the suit partner signaled to AVOID via their first void discard.
+ */
+export function getPartnerAvoidSuit(
+  gameState: GameState,
+  mySeat: Seat,
+  trumpSuit: TrumpSuit
+): Suit | null {
+  return getFirstVoidDiscardedSuit(gameState, getPartner(mySeat), trumpSuit);
+}
+
+/**
+ * Interprets partner's first void discard as an avoid-suit signal.
+ * Returns the avoided suit (or null if partner has not made a void discard yet).
+ */
 export function interpretPartnerDiscard(
   gameState: GameState,
   mySeat: Seat,
   trumpSuit: TrumpSuit
 ): Suit | null {
-  const partner = getPartner(mySeat);
-  const suitRankOrder: Record<Suit, number> = { S: 4, H: 3, D: 2, C: 1 };
-
-  for (let t = (gameState.tricksHistory?.length || 0) - 1; t >= 0; t--) {
-    const trick = gameState.tricksHistory[t];
-    const partnerPlay = trick.cards.find((p) => p.seat === partner);
-    if (!partnerPlay) continue;
-
-    if (partnerPlay.card.suit !== trick.ledSuit && partnerPlay.card.suit !== trumpSuit) {
-      const discardSuit = partnerPlay.card.suit;
-      const rankVal = RANK_VALUES[partnerPlay.card.rank];
-
-      const otherSuits = SUITS.filter((s) => s !== trick.ledSuit && s !== discardSuit && (trumpSuit === 'NT' || s !== trumpSuit));
-      if (otherSuits.length >= 2) {
-        otherSuits.sort((a, b) => suitRankOrder[b] - suitRankOrder[a]);
-        const higherSuit = otherSuits[0];
-        const lowerSuit = otherSuits[otherSuits.length - 1];
-
-        if (rankVal >= 7) return higherSuit;
-        if (rankVal <= 5) return lowerSuit;
-      } else if (otherSuits.length === 1) {
-        return otherSuits[0];
-      }
-    }
-  }
-  return null;
+  return getPartnerAvoidSuit(gameState, mySeat, trumpSuit);
 }
 
 // -------------------------------------------------------------
@@ -1845,10 +1865,24 @@ export function getSuperBotCardPlayWithReason(
     const suitLengths: Record<Suit, number> = { S: 0, H: 0, D: 0, C: 0 };
     for (const c of nonTrumpHand) suitLengths[c.suit]++;
 
-    // Suits with length >= 3 available to develop
+    // Convention #11: Partner's first void discard signals their WORST suit — avoid leading it
+    // unless our own hand is self-sufficient in that suit (e.g., holds top master/sequence).
+    const partnerAvoidSuit = getPartnerAvoidSuit(gameState, seat, trumpSuit);
+    const isSelfSufficientInSuit = (s: Suit): boolean => {
+      const inS = legalCards.filter((c) => c.suit === s).sort((a, b) => RANK_VALUES[b.rank] - RANK_VALUES[a.rank]);
+      if (inS.length === 0) return false;
+      return isMasterCard(inS[0], gameState);
+    };
+
+    // Suits with length >= 3 available to develop (deprioritize partner's avoided suit unless self-sufficient)
     const developableSuits = SUITS
       .filter((s) => (isNT || s !== trumpSuit) && suitLengths[s] >= 3 && legalCards.some((c) => c.suit === s))
-      .sort((a, b) => suitLengths[b] - suitLengths[a]);
+      .sort((a, b) => {
+        const aAvoid = partnerAvoidSuit === a && !isSelfSufficientInSuit(a) ? 1 : 0;
+        const bAvoid = partnerAvoidSuit === b && !isSelfSufficientInSuit(b) ? 1 : 0;
+        if (aAvoid !== bAvoid) return aAvoid - bAvoid;
+        return suitLengths[b] - suitLengths[a];
+      });
 
     // F. DEVELOP PRIMARY WORKING SUIT (Longest & Strongest Suit with Length >= 3)
     if (developableSuits.length > 0) {
@@ -1914,8 +1948,13 @@ export function getSuperBotCardPlayWithReason(
       };
     }
 
-    // H. SAFE PASSIVE EXIT / SECONDARY SEQUENCE:
-    for (const suit of SUITS) {
+    // H. SAFE PASSIVE EXIT / SECONDARY SEQUENCE (respect partner's first-discard avoid suit):
+    const orderedSequenceSuits = [...SUITS].sort((a, b) => {
+      const aAvoid = partnerAvoidSuit === a ? 1 : 0;
+      const bAvoid = partnerAvoidSuit === b ? 1 : 0;
+      return aAvoid - bAvoid;
+    });
+    for (const suit of orderedSequenceSuits) {
       if (!isNT && suit === trumpSuit) continue;
       const inSuit = legalCards.filter((c) => c.suit === suit);
       if (inSuit.some((c) => c.rank === 'K') && inSuit.some((c) => c.rank === 'Q')) {
@@ -1942,9 +1981,13 @@ export function getSuperBotCardPlayWithReason(
       return { card, reason: `Cashed master card: ${card.id}` };
     }
 
-    // J. Passive spot lead (avoid leading unsupported honors AND avoid leading dead trumps when opps have 0 trumps!)
-    const leadPool =
+    // J. Passive spot lead (avoid unsupported honors, dead trumps, AND partner's first-discard avoid suit!)
+    const baseLeadPool =
       !isNT && opponentTrumpsLeft === 0 && nonTrumpHand.length > 0 ? nonTrumpHand : legalCards;
+    const nonAvoidPool = partnerAvoidSuit
+      ? baseLeadPool.filter((c) => c.suit !== partnerAvoidSuit)
+      : baseLeadPool;
+    const leadPool = nonAvoidPool.length > 0 ? nonAvoidPool : baseLeadPool;
     const passiveSpots = leadPool.filter((c) => !['A', 'K', 'Q'].includes(c.rank));
     if (passiveSpots.length > 0) {
       passiveSpots.sort((a, b) => RANK_VALUES[a.rank] - RANK_VALUES[b.rank]);
@@ -2339,6 +2382,180 @@ export function evaluateStraightRunningTricks(hand: Card[]): StraightSuitAnalysi
 }
 
 /**
+ * Evaluates suit controls per BIDDING_CONVENTIONS.md Section 1.1:
+ * - Ace (any length >= 1)
+ * - King with >= 1 other card (length >= 2; bare K does NOT count)
+ * - Queen with >= 2 other cards (length >= 3)
+ * - Jack with >= 3 other cards (length >= 4)
+ * - Ten with >= 4 other cards (length >= 5, conditional long-suit control)
+ */
+export type SuitControlType = 'A' | 'K-x' | 'Q-x-x' | 'J-x-x-x' | '10-x-x-x-x' | 'none';
+
+export interface SuitDetail {
+  suit: Suit;
+  length: number;
+  hcp: number;
+  isControlled: boolean;
+  controlType: SuitControlType;
+  isGoodControllingSuit: boolean;
+  isExtremelyGood: boolean;
+  hasAK: boolean;
+  hasAKQ: boolean;
+}
+
+export interface SuitControlAnalysis {
+  suitDetails: Record<Suit, SuitDetail>;
+  controlledSuits: Suit[];
+  uncontrolledSuits: Suit[];
+  controlledCount: number;
+  strongControlledCount: number; // Excluding conditional 10-x-x-x-x
+  winningCardsCount: number;
+  estimatedSoloTricks: number;
+  longSuits: SuitDetail[]; // Sorted strongest/longest first
+  hasTwoStrongSuits: boolean; // Turn 1 3-Suit criteria: 5+&5+, or 5+&4+ with one extremely good
+  hasSingleMonsterSuit: boolean; // Turn 1 4-Suit criteria: single very strong long suit (e.g. A-K-(Q) len >= 6)
+  hasAny5PlusSuit: boolean;
+  voidCount: number;
+}
+
+export function evaluateSuitControls(hand: Card[]): SuitControlAnalysis {
+  const suitDetails = {} as Record<Suit, SuitDetail>;
+  const controlledSuits: Suit[] = [];
+  const uncontrolledSuits: Suit[] = [];
+  let strongControlledCount = 0;
+  let winningCardsCount = 0;
+  let estimatedSoloTricks = 0;
+  let voidCount = 0;
+  let hasAny5PlusSuit = false;
+
+  for (const suit of SUITS) {
+    const cards = hand.filter((c) => c.suit === suit);
+    const len = cards.length;
+    const ranks = new Set(cards.map((c) => c.rank));
+    const hcp = calculateHCP(cards);
+
+    if (len === 0) voidCount++;
+    if (len >= 5) hasAny5PlusSuit = true;
+
+    let controlType: SuitControlType = 'none';
+    if (ranks.has('A') && len >= 1) {
+      controlType = 'A';
+    } else if (ranks.has('K') && len >= 2) {
+      controlType = 'K-x';
+    } else if (ranks.has('Q') && len >= 3) {
+      controlType = 'Q-x-x';
+    } else if (ranks.has('J') && len >= 4) {
+      controlType = 'J-x-x-x';
+    } else if (ranks.has('10') && len >= 5) {
+      controlType = '10-x-x-x-x';
+    }
+
+    const isControlled = controlType !== 'none';
+    if (isControlled) {
+      controlledSuits.push(suit);
+      if (controlType !== '10-x-x-x-x') strongControlledCount++;
+    } else {
+      uncontrolledSuits.push(suit);
+    }
+
+    const hasA = ranks.has('A');
+    const hasK = ranks.has('K');
+    const hasQ = ranks.has('Q');
+    const hasJ = ranks.has('J');
+    const hasAK = hasA && hasK;
+    const hasAKQ = hasA && hasK && hasQ;
+
+    // Count genuine winning cards in this suit
+    if (hasA) winningCardsCount++;
+    if (hasK && (hasA || len >= 2)) winningCardsCount++;
+    if (hasQ && (hasAK || len >= 3)) winningCardsCount++;
+    if (hasJ && (hasAKQ || len >= 4)) winningCardsCount++;
+
+    // Estimate solo tricks from this suit
+    if (hasAKQ) {
+      estimatedSoloTricks += 3.0;
+    } else if (hasAK) {
+      estimatedSoloTricks += 2.0 + (hasJ && len >= 4 ? 0.5 : 0);
+    } else if (hasA && hasQ) {
+      estimatedSoloTricks += 1.55 + (hasJ ? 0.35 : 0);
+    } else if (hasA) {
+      estimatedSoloTricks += 1.0 + (hasJ && len >= 4 ? 0.25 : 0);
+    } else if (hasK && hasQ && len >= 3) {
+      estimatedSoloTricks += 1.35 + (hasJ ? 0.4 : 0);
+    } else if (hasK && len >= 2) {
+      estimatedSoloTricks += 0.75 + (hasJ && len >= 4 ? 0.2 : 0);
+    } else if (hasQ && hasJ && len >= 3) {
+      estimatedSoloTricks += 0.65;
+    } else if (hasQ && len >= 3) {
+      estimatedSoloTricks += 0.45;
+    } else if (hasJ && len >= 4) {
+      estimatedSoloTricks += 0.25;
+    }
+
+    // Length trick bonus for 5+ card suits with top control
+    if (len >= 5 && isControlled) {
+      estimatedSoloTricks += (len - 4) * 0.7;
+    } else if (len >= 6) {
+      estimatedSoloTricks += (len - 5) * 0.5;
+    }
+
+    const isGoodControllingSuit = isControlled && len >= 4 && (hcp >= 3 || len >= 5);
+    const isExtremelyGood =
+      (hasAK && len >= 5) ||
+      (hasAKQ && len >= 4) ||
+      (hcp >= 7 && len >= 5) ||
+      (hcp >= 5 && len >= 6 && isControlled);
+
+    suitDetails[suit] = {
+      suit,
+      length: len,
+      hcp,
+      isControlled,
+      controlType,
+      isGoodControllingSuit,
+      isExtremelyGood,
+      hasAK,
+      hasAKQ,
+    };
+  }
+
+  const longSuits = SUITS.map((s) => suitDetails[s]).sort((a, b) => {
+    const scoreA = a.length * 3 + a.hcp + (a.isControlled ? 2 : 0);
+    const scoreB = b.length * 3 + b.hcp + (b.isControlled ? 2 : 0);
+    return scoreB - scoreA;
+  });
+
+  const s1 = longSuits[0];
+  const s2 = longSuits[1];
+
+  // Turn 1 3-Suit: strictly TWO good controlling suits: (5+ & 5+) OR (5+ & 4+ with one extremely good)
+  const hasTwoStrongSuits =
+    Boolean(s1 && s2 && s1.isGoodControllingSuit && s2.isGoodControllingSuit) &&
+    ((s1.length >= 5 && s2.length >= 5) ||
+      (s1.length >= 5 && s2.length >= 4 && (s1.isExtremelyGood || s2.isExtremelyGood)));
+
+  // Turn 1 4-Suit: single very strong long suit (e.g., A-K-(Q) with length >= 6)
+  const hasSingleMonsterSuit =
+    !hasTwoStrongSuits &&
+    Boolean(s1 && s1.length >= 6 && (s1.hasAK || s1.hasAKQ || (s1.hcp >= 7 && s1.length >= 6)));
+
+  return {
+    suitDetails,
+    controlledSuits,
+    uncontrolledSuits,
+    controlledCount: controlledSuits.length,
+    strongControlledCount,
+    winningCardsCount,
+    estimatedSoloTricks,
+    longSuits,
+    hasTwoStrongSuits,
+    hasSingleMonsterSuit,
+    hasAny5PlusSuit,
+    voidCount,
+  };
+}
+
+/**
  * Counts how many suits have a genuine NT stopper (Ace, K-x, Q-x-x).
  */
 export function countNTStoppers(hand: Card[]): number {
@@ -2406,120 +2623,307 @@ export function isHandNTEligible(hand: Card[]): boolean {
 // -------------------------------------------------------------
 
 export type PartnerBiddingIntention =
-  | 'none'                // Partner hasn't bid yet (we are bidding first)
-  | 'pass'                // Partner passed (weak, 0-9 HCP)
-  | 'open_suit'           // Partner opened 1 Suit (10-14 HCP, 5+ card suit, wants Suit contract)
-  | 'open_nt'             // Partner opened 1 NT (14-16 HCP balanced, wants doubled NT contract)
-  | 'strong_nt'           // Partner opened 2 NT (17+ HCP balanced, powerhouse NT)
-  | 'competitive_suit'    // Partner competed in Suit at level 2+
-  | 'competitive_nt';     // Partner competed in NT at level 2+
+  | 'none'                // Player hasn't bid yet
+  | 'pass'                // Player passed (Turn 1: normal/medium; Turn 2: weak/ordinary)
+  | 'open_suit'           // Turn 1/2 1 Suit: strong hand controlling all 4 suits
+  | 'open_nt'             // Turn 1 1 NT (3 controls, 1 missing) or Turn 2 1 NT (4 controls)
+  | 'strong_nt'           // 2 NT: straight running tricks from lead
+  | 'weak_preempt_suit'   // Turn 1 2 Suit: very weak preemptive blocker (unless score >= 8)
+  | 'two_suited_strong'   // Turn 1/2 3 Suit: two strong controlling suits (5+&5+ or 5+&4+)
+  | 'single_monster_suit' // Turn 1/2 4 Suit: single very strong long suit (A-K-(Q))
+  | 'competitive_suit'    // Turn 2 2 Suit (very good hand) or competitive Suit bid
+  | 'competitive_nt';     // 3 NT+ (running tricks or competitive NT)
 
 export interface PartnerBiddingAnalysis {
   hasBid: boolean;
   intention: PartnerBiddingIntention;
   bid: Bid | null;
+  bidTurnIndex: number; // 0 = Turn 1, 1 = Turn 2, 2 = Turn 3, 3 = Turn 4, -1 = not yet bid
   isWinning: boolean;
   estimatedMinHCP: number;
   estimatedMaxHCP: number;
   estimatedAvgHCP: number;
   likelySuitContract: boolean;
   likelyNTContract: boolean;
+  controlsPromised: number; // 4 for T1 1S / T2 1NT, 3 for T1 1NT, etc.
+  missingOneSuitRisk: boolean; // True for Turn 1 1 NT
+  isVeryWeakPreempt: boolean; // True for Turn 1 2 Suit (when team score < 8)
+  isPossibleDeceptiveClincher: boolean; // True for Turn 1 2 Suit when team score >= 8
+  hasTwoStrongSuits: boolean; // True for Turn 1/2 3 Suit
 }
 
-export function analyzePartnerBiddingIntention(
+/**
+ * Symmetric Auction Convention Decoder (works for BOTH partner and opponents).
+ * Decodes Turn 1, Turn 2, Turn 3, and Turn 4 bids per BIDDING_CONVENTIONS.md.
+ */
+export function analyzeSeatAuctionConvention(
   gameState: GameState,
-  mySeat: Seat
+  targetSeat: Seat
 ): PartnerBiddingAnalysis {
-  const partner = getPartner(mySeat);
-  const partnerBid = gameState.bids.find((b) => b.seat === partner);
-  const isWinning = gameState.highestBidder === partner;
+  const bids = gameState.bids || [];
+  const bidTurnIndex = bids.findIndex((b) => b.seat === targetSeat);
+  const seatBid = bidTurnIndex >= 0 ? bids[bidTurnIndex] : null;
+  const isWinning = gameState.highestBidder === targetSeat;
+  const seatTeam = getTeam(targetSeat);
+  const seatScore = gameState.matchScores?.[seatTeam] ?? 0;
 
-  if (!partnerBid) {
+  if (!seatBid) {
     return {
       hasBid: false,
       intention: 'none',
       bid: null,
+      bidTurnIndex: -1,
       isWinning: false,
       estimatedMinHCP: 0,
       estimatedMaxHCP: 20,
       estimatedAvgHCP: 9.5,
       likelySuitContract: false,
       likelyNTContract: false,
+      controlsPromised: 0,
+      missingOneSuitRisk: false,
+      isVeryWeakPreempt: false,
+      isPossibleDeceptiveClincher: false,
+      hasTwoStrongSuits: false,
     };
   }
 
-  if (partnerBid.type === 'pass') {
+  if (seatBid.type === 'pass') {
+    // Turn 1 Pass = normal/medium hand (stronger than Turn 1 2 Suit); Turn 2 Pass = weak/ordinary
+    const avgHcp = bidTurnIndex === 0 ? 5.8 : 5.0;
     return {
       hasBid: true,
       intention: 'pass',
-      bid: partnerBid,
+      bid: seatBid,
+      bidTurnIndex,
       isWinning: false,
-      estimatedMinHCP: 0,
+      estimatedMinHCP: bidTurnIndex === 0 ? 3 : 0,
       estimatedMaxHCP: 9,
-      estimatedAvgHCP: 5.5,
+      estimatedAvgHCP: avgHcp,
       likelySuitContract: false,
       likelyNTContract: false,
+      controlsPromised: 0,
+      missingOneSuitRisk: false,
+      isVeryWeakPreempt: false,
+      isPossibleDeceptiveClincher: false,
+      hasTwoStrongSuits: false,
     };
   }
 
-  // Partner made a real bid
-  const level = partnerBid.level || 1;
-  const contractType = partnerBid.contractType || 'Suit';
+  const level = seatBid.level || 1;
+  const contractType = seatBid.contractType || 'Suit';
 
+  // --- NT Bids ---
   if (contractType === 'NT') {
     if (level === 1) {
+      if (bidTurnIndex === 0) {
+        // Turn 1 1 NT: Controls 3 suits (1 suit missing)
+        return {
+          hasBid: true,
+          intention: 'open_nt',
+          bid: seatBid,
+          bidTurnIndex,
+          isWinning,
+          estimatedMinHCP: 11,
+          estimatedMaxHCP: 18,
+          estimatedAvgHCP: 14.5,
+          likelySuitContract: false,
+          likelyNTContract: true,
+          controlsPromised: 3,
+          missingOneSuitRisk: true,
+          isVeryWeakPreempt: false,
+          isPossibleDeceptiveClincher: false,
+          hasTwoStrongSuits: false,
+        };
+      }
+      // Turn 2 1 NT (same as Turn 1 1 Suit: all 4 suits controlled) or later 1 NT
       return {
         hasBid: true,
         intention: 'open_nt',
-        bid: partnerBid,
+        bid: seatBid,
+        bidTurnIndex,
         isWinning,
-        estimatedMinHCP: 14,
-        estimatedMaxHCP: 17,
-        estimatedAvgHCP: 15.2,
+        estimatedMinHCP: 12,
+        estimatedMaxHCP: 18,
+        estimatedAvgHCP: 15.0,
         likelySuitContract: false,
         likelyNTContract: true,
-      };
-    } else {
-      return {
-        hasBid: true,
-        intention: level === 2 ? 'strong_nt' : 'competitive_nt',
-        bid: partnerBid,
-        isWinning,
-        estimatedMinHCP: 16,
-        estimatedMaxHCP: 22,
-        estimatedAvgHCP: 17.5,
-        likelySuitContract: false,
-        likelyNTContract: true,
+        controlsPromised: 4,
+        missingOneSuitRisk: false,
+        isVeryWeakPreempt: false,
+        isPossibleDeceptiveClincher: false,
+        hasTwoStrongSuits: false,
       };
     }
+
+    // Any Turn 2 NT / 3 NT+: Running tricks from lead
+    return {
+      hasBid: true,
+      intention: level === 2 ? 'strong_nt' : 'competitive_nt',
+      bid: seatBid,
+      bidTurnIndex,
+      isWinning,
+      estimatedMinHCP: 16,
+      estimatedMaxHCP: 24,
+      estimatedAvgHCP: 18.0,
+      likelySuitContract: false,
+      likelyNTContract: true,
+      controlsPromised: 3,
+      missingOneSuitRisk: false,
+      isVeryWeakPreempt: false,
+      isPossibleDeceptiveClincher: false,
+      hasTwoStrongSuits: false,
+    };
   }
 
-  // ContractType is 'Suit'
+  // --- Suit Bids ---
   if (level === 1) {
+    // Turn 1 1 Suit (or Turn 2 1 Suit): Strong hand controlling ALL 4 suits
     return {
       hasBid: true,
       intention: 'open_suit',
-      bid: partnerBid,
+      bid: seatBid,
+      bidTurnIndex,
       isWinning,
       estimatedMinHCP: 10,
-      estimatedMaxHCP: 15,
-      estimatedAvgHCP: 11.8,
+      estimatedMaxHCP: 17,
+      estimatedAvgHCP: 12.8,
       likelySuitContract: true,
       likelyNTContract: false,
+      controlsPromised: 4,
+      missingOneSuitRisk: false,
+      isVeryWeakPreempt: false,
+      isPossibleDeceptiveClincher: false,
+      hasTwoStrongSuits: false,
+    };
+  }
+
+  if (level === 2) {
+    if (bidTurnIndex === 0) {
+      // Turn 1 2 Suit: Very weak preemptive blocker (UNLESS team score >= 8 deceptive clincher)
+      if (seatScore >= 8 && seatScore < 10) {
+        return {
+          hasBid: true,
+          intention: 'competitive_suit',
+          bid: seatBid,
+          bidTurnIndex,
+          isWinning,
+          estimatedMinHCP: 10,
+          estimatedMaxHCP: 16,
+          estimatedAvgHCP: 12.0,
+          likelySuitContract: true,
+          likelyNTContract: false,
+          controlsPromised: 2,
+          missingOneSuitRisk: false,
+          isVeryWeakPreempt: false,
+          isPossibleDeceptiveClincher: true,
+          hasTwoStrongSuits: false,
+        };
+      }
+      return {
+        hasBid: true,
+        intention: 'weak_preempt_suit',
+        bid: seatBid,
+        bidTurnIndex,
+        isWinning,
+        estimatedMinHCP: 0,
+        estimatedMaxHCP: 7,
+        estimatedAvgHCP: 4.0,
+        likelySuitContract: true,
+        likelyNTContract: false,
+        controlsPromised: 0,
+        missingOneSuitRisk: false,
+        isVeryWeakPreempt: true,
+        isPossibleDeceptiveClincher: false,
+        hasTwoStrongSuits: false,
+      };
+    }
+
+    // Turn 2 2 Suit: Very good hand (stronger than Turn 2 1 Suit)
+    return {
+      hasBid: true,
+      intention: 'competitive_suit',
+      bid: seatBid,
+      bidTurnIndex,
+      isWinning,
+      estimatedMinHCP: 12,
+      estimatedMaxHCP: 18,
+      estimatedAvgHCP: 14.5,
+      likelySuitContract: true,
+      likelyNTContract: false,
+      controlsPromised: 3,
+      missingOneSuitRisk: false,
+      isVeryWeakPreempt: false,
+      isPossibleDeceptiveClincher: false,
+      hasTwoStrongSuits: false,
+    };
+  }
+
+  if (level === 3 && bidTurnIndex <= 1) {
+    // Turn 1 / Turn 2 3 Suit: Strictly TWO strong controlling suits (5+&5+ or 5+&4+)
+    return {
+      hasBid: true,
+      intention: 'two_suited_strong',
+      bid: seatBid,
+      bidTurnIndex,
+      isWinning,
+      estimatedMinHCP: 12,
+      estimatedMaxHCP: 19,
+      estimatedAvgHCP: 14.8,
+      likelySuitContract: true,
+      likelyNTContract: false,
+      controlsPromised: 2,
+      missingOneSuitRisk: false,
+      isVeryWeakPreempt: false,
+      isPossibleDeceptiveClincher: false,
+      hasTwoStrongSuits: true,
+    };
+  }
+
+  if (level === 4 && bidTurnIndex <= 1) {
+    // Turn 1 / Turn 2 4 Suit: Single very strong long suit (A-K-(Q))
+    return {
+      hasBid: true,
+      intention: 'single_monster_suit',
+      bid: seatBid,
+      bidTurnIndex,
+      isWinning,
+      estimatedMinHCP: 13,
+      estimatedMaxHCP: 20,
+      estimatedAvgHCP: 15.5,
+      likelySuitContract: true,
+      likelyNTContract: false,
+      controlsPromised: 1,
+      missingOneSuitRisk: false,
+      isVeryWeakPreempt: false,
+      isPossibleDeceptiveClincher: false,
+      hasTwoStrongSuits: false,
     };
   }
 
   return {
     hasBid: true,
     intention: 'competitive_suit',
-    bid: partnerBid,
+    bid: seatBid,
+    bidTurnIndex,
     isWinning,
     estimatedMinHCP: 12,
     estimatedMaxHCP: 18,
     estimatedAvgHCP: 14.0,
     likelySuitContract: true,
     likelyNTContract: false,
+    controlsPromised: 2,
+    missingOneSuitRisk: false,
+    isVeryWeakPreempt: false,
+    isPossibleDeceptiveClincher: false,
+    hasTwoStrongSuits: false,
   };
+}
+
+export function analyzePartnerBiddingIntention(
+  gameState: GameState,
+  mySeat: Seat
+): PartnerBiddingAnalysis {
+  return analyzeSeatAuctionConvention(gameState, getPartner(mySeat));
 }
 
 // -------------------------------------------------------------
@@ -2539,13 +2943,24 @@ export function getSuperBotBidWithReason(gameState: GameState, seat: Seat): BotB
   const isFinalTurn = gameState.auctionTurnsCount === 3;
   const highest = gameState.highestBid;
   const myTeam = getTeam(seat);
+  const oppTeam = myTeam === 'TeamA' ? 'TeamB' : 'TeamA';
   const partner = getPartner(seat);
   const policy = getActiveBotPolicy();
+  const myTurnIndex = gameState.auctionTurnsCount; // 0 = Turn 1, 1 = Turn 2, 2 = Turn 3, 3 = Turn 4 (Dealer)
 
-  // 1. Partner intention analysis
+  // 1. Symmetric Auction Convention Decoding (Partner + Highest Bidder / Opponents)
   const partnerAnalysis = analyzePartnerBiddingIntention(gameState, seat);
+  const highestBidderAnalysis =
+    gameState.highestBidder && gameState.highestBidder !== seat
+      ? analyzeSeatAuctionConvention(gameState, gameState.highestBidder)
+      : null;
+  const oppHighestIsWeakPreempt = Boolean(
+    highestBidderAnalysis &&
+      getTeam(gameState.highestBidder!) !== myTeam &&
+      highestBidderAnalysis.isVeryWeakPreempt
+  );
 
-  // 2. Distribution points (DOP)
+  // 2. Distribution points (DOP) & Suit Control Analysis (BIDDING_CONVENTIONS.md)
   let dop = 0;
   const suitCounts: Record<Suit, number> = { S: 0, H: 0, D: 0, C: 0 };
   for (const c of hand) suitCounts[c.suit]++;
@@ -2561,6 +2976,7 @@ export function getSuperBotBidWithReason(gameState: GameState, seat: Seat): BotB
   const balanced = isHandBalanced(hand);
   const ntReady = isHandNTEligible(hand);
   const ntStoppers = countNTStoppers(hand);
+  const controls = evaluateSuitControls(hand);
   const straightAnalysis = evaluateStraightRunningTricks(hand);
 
   // Critical Whist 400 Invariant: Did the opposite side already call No Trump?
@@ -2570,6 +2986,7 @@ export function getSuperBotBidWithReason(gameState: GameState, seat: Seat): BotB
 
   // Match Context & Vulnerability
   const currentScore = gameState.matchScores[myTeam];
+  const oppScore = gameState.matchScores[oppTeam];
   const isCloseToElimination = currentScore <= -5;
   const isCloseToVictory = currentScore >= 7; // At +7, a 4-point win (+4) achieves +11 match victory!
 
@@ -2580,12 +2997,278 @@ export function getSuperBotBidWithReason(gameState: GameState, seat: Seat): BotB
   const sortedSuitCounts = Object.values(suitCounts).sort((a, b) => b - a);
   const ruleOf20 = hcp + (sortedSuitCounts[0] || 0) + (sortedSuitCounts[1] || 0) >= 20;
 
+  // =========================================================================
+  // CONVENTION #10 (ANY TURN): 2 NT / 3 NT Straight Running Tricks From Lead
+  // Bid 2 NT (8 tricks) or 3 NT (9 tricks) if hand can cash all (or within 1-2)
+  // straight from opening lead without losing the turn.
+  // (On Turn 4 Dealer over opponent NT, prefer Dealer Match NT at same level first.)
+  // =========================================================================
+  const deferToDealerMatchNT = Boolean(
+    isDealer && isFinalTurn && highest && highest.type === 'bid' && highest.contractType === 'NT'
+  );
+  if (straightAnalysis.straightSuitCount >= 1 && !deferToDealerMatchNT) {
+    // Insight #1 (Board #11): Require genuine top honors (immediateTopTricks >= 7) for 3 NT
+    // so speculative A-K-Q-x-x-x length doesn't jump over 1 Suit into a -6 set!
+    const canRun3NT = opponentBidNT
+      ? straightAnalysis.canFulfillFromLead(9) && straightAnalysis.immediateTopTricks >= 6
+      : straightAnalysis.solidRunningTricks >= 9 && straightAnalysis.immediateTopTricks >= 7;
+    const canRun2NT = opponentBidNT
+      ? straightAnalysis.canFulfillFromLead(8) && straightAnalysis.immediateTopTricks >= 5
+      : (straightAnalysis.solidRunningTricks >= 8 && straightAnalysis.immediateTopTricks >= 5) ||
+        (straightAnalysis.solidRunningTricks >= 7 && straightAnalysis.immediateTopTricks >= 5 && controls.controlledCount >= 3 && hcp >= 16);
+
+    if (canRun3NT && isBidHigher(3, 'NT', highest) && !(partnerAnalysis.isWinning && (partnerAnalysis.bid?.level ?? 0) >= 3 && partnerAnalysis.bid?.contractType === 'NT')) {
+      return {
+        bid: { seat, type: 'bid', level: 3, contractType: 'NT' },
+        reason: `Any-turn 3 NT convention: ${straightAnalysis.solidRunningTricks} straight running tricks from lead`,
+      };
+    }
+    if (canRun2NT && isBidHigher(2, 'NT', highest) && !(partnerAnalysis.isWinning && (partnerAnalysis.bid?.level ?? 0) >= 2 && partnerAnalysis.bid?.contractType === 'NT')) {
+      return {
+        bid: { seat, type: 'bid', level: 2, contractType: 'NT' },
+        reason: `Any-turn 2 NT convention: ${straightAnalysis.solidRunningTricks} straight running tricks from lead`,
+      };
+    }
+  }
+
+  // =========================================================================
+  // TURN 1 (FIRST HAND) OPENING CONVENTIONS (BIDDING_CONVENTIONS.md Section 2)
+  // =========================================================================
+  if (myTurnIndex === 0 && (!highest || highest.type === 'pass')) {
+    const hasGoodSuitOrTricks =
+      controls.estimatedSoloTricks >= 4.0 ||
+      hcp >= 11 ||
+      controls.longSuits.some((s) => s.length >= 5 && s.isControlled);
+
+    // 1A. Turn 1 4 Suit: Single very strong long suit (e.g., 7+ A-K-Q with strong side winners for 10 tricks)
+    if (controls.hasSingleMonsterSuit && controls.estimatedSoloTricks >= 6.2 && hcp >= 15 && !isCloseToElimination) {
+      return {
+        bid: { seat, type: 'bid', level: 4, contractType: 'Suit' },
+        reason: `Turn 1 4 Suit convention: single very strong long suit (${controls.longSuits[0].suit}, ${controls.longSuits[0].length} cards, ~${controls.estimatedSoloTricks.toFixed(1)} solo tricks)`,
+      };
+    }
+
+    // 1B. Turn 1 3 Suit: Strictly TWO strong controlling suits (5+&5+, or 5+&4+ with one extremely good)
+    if (controls.hasTwoStrongSuits && hcp >= 13 && controls.estimatedSoloTricks >= 4.8 && !isCloseToElimination) {
+      return {
+        bid: { seat, type: 'bid', level: 3, contractType: 'Suit' },
+        reason: `Turn 1 3 Suit convention: two strong controlling suits (${controls.longSuits[0].suit}${controls.longSuits[0].length} & ${controls.longSuits[1].suit}${controls.longSuits[1].length})`,
+      };
+    }
+
+    // 1C. Turn 1 1 Suit (STRICT INVARIANT: NEVER called without controlling ALL 4 suits!)
+    if (controls.controlledCount === 4 && (hcp >= 11 || controls.estimatedSoloTricks >= 4.2)) {
+      return {
+        bid: { seat, type: 'bid', level: 1, contractType: 'Suit' },
+        reason: `Turn 1 1 Suit convention: controls all 4 suits (~${controls.estimatedSoloTricks.toFixed(1)} tricks, ${hcp} HCP) — inviting partner to NT`,
+      };
+    }
+
+    // 1D. Turn 1 1 NT (STRICT INVARIANT: NEVER called without controlling 3 suits; 1 suit missing)
+    // Never pass a 14+ HCP 3-control hand; for 12-13 HCP require ~4+ solo tricks so scattered hands don't crash.
+    const voidAllowedForT1NT = controls.voidCount === 0 || (hcp >= 14 && controls.estimatedSoloTricks >= 5.0);
+    const strongEnoughForT1NT =
+      hcp >= 14 ||
+      (hcp >= 13 && controls.estimatedSoloTricks >= 4.0) ||
+      (hcp >= 12 && controls.estimatedSoloTricks >= 4.5);
+    if (controls.controlledCount === 3 && controls.strongControlledCount >= 3 && voidAllowedForT1NT && strongEnoughForT1NT) {
+      return {
+        bid: { seat, type: 'bid', level: 1, contractType: 'NT' },
+        reason: `Turn 1 1 NT convention: controls 3/4 suits (missing ${controls.uncontrolledSuits[0]}, ~${controls.estimatedSoloTricks.toFixed(1)} tricks, ${hcp} HCP)`,
+      };
+    }
+
+    // 1D-2. Insight #2 (Board #1): Never pass a 16+ HCP powerhouse on Turn 1 just because controls are concentrated in 2 suits!
+    if (hcp >= 16 && controls.estimatedSoloTricks >= 5.0 && !isCloseToElimination) {
+      if (strongest.count >= 5) {
+        return {
+          bid: { seat, type: 'bid', level: 2, contractType: 'Suit' },
+          reason: `Turn 1 powerhouse override: ${hcp} HCP concentrated in ${strongest.suit} (~${controls.estimatedSoloTricks.toFixed(1)} tricks)`,
+        };
+      }
+      if (ntReady && controls.controlledCount >= 3) {
+        return {
+          bid: { seat, type: 'bid', level: 2, contractType: 'NT' },
+          reason: `Turn 1 powerhouse 2 NT: ${hcp} HCP with ${controls.controlledCount}/4 controls`,
+        };
+      }
+    }
+
+    // 1E. Turn 1 2 Suit — Score-8 Deceptive Clincher (need +2 to win match with a makeable hand)
+    if (
+      currentScore >= 8 &&
+      currentScore < 10 &&
+      strongest.count >= 5 &&
+      hcp >= 11 &&
+      controls.estimatedSoloTricks >= 4.0
+    ) {
+      return {
+        bid: { seat, type: 'bid', level: 2, contractType: 'Suit' },
+        reason: `Turn 1 2 Suit tactical clincher at score ${currentScore}: disguising makeable hand to clinch +2 win`,
+      };
+    }
+
+    // 1F. Turn 1 2 Suit — Very Weak Hand / Preemptive Blocker
+    // Criteria: genuinely extreme bust (1-2 winning cards, <= 4 HCP, <= 1 control, no 5+ suit)
+    // so we don't needlessly sacrifice -2 on playable 5-6 HCP hands.
+    // Score protection: Pass instead when protecting a lead (>= 4) or close to elimination.
+    const isVeryWeakPreemptHand =
+      controls.winningCardsCount >= 1 &&
+      controls.winningCardsCount <= 2 &&
+      !controls.hasAny5PlusSuit &&
+      hcp <= 4 &&
+      controls.controlledCount <= 1;
+    if (isVeryWeakPreemptHand && currentScore < 4 && !isCloseToElimination) {
+      return {
+        bid: { seat, type: 'bid', level: 2, contractType: 'Suit' },
+        reason: `Turn 1 2 Suit convention: very weak preemptive blocker (${hcp} HCP, ${controls.winningCardsCount} winning cards, no 5+ suit)`,
+      };
+    }
+
+    // 1G. Turn 1 Pass — Normal / medium hand (stronger than Turn 1 2 Suit), or high-score protective pass
+    return {
+      bid: { seat, type: 'pass' },
+      reason: `Turn 1 Pass convention: medium/non-qualifying hand (${controls.controlledCount}/4 controls, ${hcp} HCP)`,
+    };
+  }
+
+  // =========================================================================
+  // TURN 2 (SECOND HAND) CONVENTIONS (BIDDING_CONVENTIONS.md Section 3)
+  // Always follows Turn 2 conventions even if Turn 1 passed; respects Dealer partner.
+  // =========================================================================
+  if (myTurnIndex === 1) {
+    const turn1Passed = !highest || highest.type === 'pass';
+
+    if (turn1Passed) {
+      // Restrained 4 Suit / 3 Suit (partner is Dealer, don't crowd unnecessarily)
+      if (controls.hasSingleMonsterSuit && controls.estimatedSoloTricks >= 7.5 && !isCloseToElimination) {
+        return {
+          bid: { seat, type: 'bid', level: 4, contractType: 'Suit' },
+          reason: `Turn 2 4 Suit convention: monster single long suit (${controls.longSuits[0].suit})`,
+        };
+      }
+      if (controls.hasTwoStrongSuits && controls.estimatedSoloTricks >= 6.5 && !isCloseToElimination) {
+        return {
+          bid: { seat, type: 'bid', level: 3, contractType: 'Suit' },
+          reason: `Turn 2 3 Suit convention: two strong controlling suits`,
+        };
+      }
+      // Turn 2 2 Suit: Very good hand with 5+ card suit (stronger than Turn 2 1 Suit; no artificial 3-control gate!)
+      if (
+        (strongest.count >= 5 && (hcp >= 13 || effectivePower >= 15)) ||
+        (strongest.count >= 6 && hcp >= 12)
+      ) {
+        return {
+          bid: { seat, type: 'bid', level: 2, contractType: 'Suit' },
+          reason: `Turn 2 2 Suit convention: very good hand (${hcp} HCP, ${controls.controlledCount}/4 controls, ${strongest.count}-card ${strongest.suit})`,
+        };
+      }
+      // Turn 2 1 NT: Very strong hand controlling all 4 suits (or 14+ HCP NT-ready with 3+ controls)
+      if (
+        (controls.controlledCount === 4 && (hcp >= 12 || controls.estimatedSoloTricks >= 4.8)) ||
+        (controls.controlledCount >= 3 && hcp >= 14 && (balanced || ntReady))
+      ) {
+        return {
+          bid: { seat, type: 'bid', level: 1, contractType: 'NT' },
+          reason: `Turn 2 1 NT convention: very strong hand controlling ${controls.controlledCount}/4 suits (${hcp} HCP)`,
+        };
+      }
+      // Turn 2 1 Suit: Occasional, same as Turn 1 1 Suit (4-suit control; or sound 12+ HCP 5-card / 14+ HCP hand)
+      if (
+        (controls.controlledCount === 4 && (hcp >= 10 || controls.estimatedSoloTricks >= 4.0)) ||
+        (strongest.count >= 5 && hcp >= 12) ||
+        hcp >= 14
+      ) {
+        return {
+          bid: { seat, type: 'bid', level: 1, contractType: 'Suit' },
+          reason: `Turn 2 1 Suit convention: controls ${controls.controlledCount}/4 suits (${hcp} HCP)`,
+        };
+      }
+      // Turn 2 Pass: Weak or ordinary hand (never preempt with 2 Suit on Turn 2; let Dealer act on Turn 4)
+      return {
+        bid: { seat, type: 'pass' },
+        reason: `Turn 2 Pass convention: weak/ordinary hand (${hcp} HCP, ${controls.controlledCount}/4 controls) — deferring to Dealer partner`,
+      };
+    }
+
+    // Turn 1 made a bid — Turn 2 responds using Turn 2 conventions + decoding Turn 1!
+    const t1Level = highest.level || 1;
+    const t1Type = highest.contractType || 'Suit';
+
+    if (t1Type === 'Suit' && t1Level === 1) {
+      // Over Turn 1 1 Suit: Turn 2 1 NT = 4-suit control; Turn 2 2 Suit = very good hand
+      if (controls.controlledCount === 4 && (hcp >= 12 || controls.estimatedSoloTricks >= 5.0)) {
+        return {
+          bid: { seat, type: 'bid', level: 1, contractType: 'NT' },
+          reason: `Turn 2 1 NT over Turn 1 1 Suit: controls all 4 suits (${hcp} HCP)`,
+        };
+      }
+      if (strongest.count >= 5 && (hcp >= 12 || effectivePower >= 14)) {
+        return {
+          bid: { seat, type: 'bid', level: 2, contractType: 'Suit' },
+          reason: `Turn 2 2 Suit over Turn 1 1 Suit: very good hand (${hcp} HCP, ${strongest.count}-card ${strongest.suit})`,
+        };
+      }
+      return {
+        bid: { seat, type: 'pass' },
+        reason: `Turn 2 Pass over Turn 1 1 Suit: deferring to Dealer partner`,
+      };
+    }
+
+    if (t1Type === 'NT' && t1Level === 1) {
+      // Over Turn 1 1 NT (3 controls, 1 missing): respect Anti-NT-over-NT; bid 2 Suit with very good hand
+      if (strongest.count >= 5 && (hcp >= 12 || effectivePower >= 14)) {
+        return {
+          bid: { seat, type: 'bid', level: 2, contractType: 'Suit' },
+          reason: `Turn 2 2 Suit over Turn 1 1 NT: very good hand (${hcp} HCP, ${strongest.count}-card ${strongest.suit})`,
+        };
+      }
+      return {
+        bid: { seat, type: 'pass' },
+        reason: `Turn 2 Pass over Turn 1 1 NT: deferring to Dealer partner`,
+      };
+    }
+
+    if (t1Type === 'Suit' && t1Level === 2 && oppHighestIsWeakPreempt) {
+      // Turn 1 bid 2 Suit (very weak preempt!): Turn 2 can bid 3 Suit with powerhouse, else pass to let Dealer match 2 Suit!
+      if (
+        (controls.hasTwoStrongSuits && controls.estimatedSoloTricks >= 6.0) ||
+        (strongest.count >= 6 && (hcp >= 13 || effectivePower >= 16))
+      ) {
+        return {
+          bid: { seat, type: 'bid', level: 3, contractType: 'Suit' },
+          reason: `Turn 2 3 Suit over Turn 1 weak 2 Suit preempt: strong hand (${hcp} HCP)`,
+        };
+      }
+      return {
+        bid: { seat, type: 'pass' },
+        reason: `Turn 2 Pass over Turn 1 weak 2 Suit: letting Dealer partner match 2 Suit cleanly`,
+      };
+    }
+    // For higher Turn 1 bids (3 Suit, 4 Suit, 2 NT+), fall through to competitive EV evaluation below
+  }
+
   // 3. Dealer Privilege Resolution on Turn 4 (Final Turn)
   if (isDealer && isFinalTurn && highest && highest.type === 'bid' && highest.level) {
     const privileges = getDealerPrivileges(highest);
 
-    // If partner already holds the winning bid, PASS to protect partner's contract!
+    // If partner (Turn 2) already holds the winning bid:
+    // Insight #4 (Board #25): Only upgrade Turn 2's 2 Suit to 2 NT with 3+ stoppers and strong HCP
+    // (14+ HCP, or 12+ when close to victory); otherwise pass and protect partner's winning 2 Suit!
     if (gameState.highestBidder === partner) {
+      if (
+        highest.contractType === 'Suit' &&
+        highest.level === 2 &&
+        !opponentBidNT &&
+        ntReady &&
+        ntStoppers >= 3 &&
+        (hcp >= 14 || (hcp >= 12 && isCloseToVictory))
+      ) {
+        return {
+          bid: { seat, type: 'bid', level: 2, contractType: 'NT' },
+          reason: `Turn 4 Dealer upgraded Turn 2 partner's strong 2 Suit to 2 NT (${hcp} HCP, ${ntStoppers} stoppers)`,
+        };
+      }
       return { bid: { seat, type: 'pass' }, reason: `Passed on Turn 4: partner holds the winning bid` };
     }
 
@@ -2596,7 +3279,8 @@ export function getSuperBotBidWithReason(gameState: GameState, seat: Seat): BotB
     const partnerHasOpening =
       partnerAnalysis.intention === 'open_suit' ||
       partnerAnalysis.intention === 'open_nt' ||
-      partnerAnalysis.intention === 'competitive_suit';
+      partnerAnalysis.intention === 'competitive_suit' ||
+      partnerAnalysis.intention === 'two_suited_strong';
     const partnerPassed = partnerAnalysis.intention === 'pass';
 
     // A. Match Suit: Level-calibrated! Never blindly match 3-Suit/4-Suit with 1-Suit values!
@@ -2610,9 +3294,11 @@ export function getSuperBotBidWithReason(gameState: GameState, seat: Seat): BotB
         const dealerHasOwnSuit = strongest.count >= minSuitLen && (hcp >= minSuitHcp - 1 || effectivePower >= minSuitHcp);
         shouldMatchSuit = (partnerHasOpening && dealerCanSupport) || dealerHasOwnSuit || combinedPower >= 19.5;
       } else if (matchLvl === 2) {
-        // 8 tricks needed
+        // 8 tricks needed (if opponent's 2 Suit was a Turn 1 weak preempt, slightly easier to take!)
         const dealerCanSupport = partnerHasOpening && strongest.count >= 4 && (hcp >= 8 || effectivePower >= 9);
-        const dealerHasOwnSuit = !partnerPassed
+        const dealerHasOwnSuit = oppHighestIsWeakPreempt
+          ? strongest.count >= 5 && (hcp >= 10 || effectivePower >= 12)
+          : !partnerPassed
           ? strongest.count >= 5 && (hcp >= 11 || effectivePower >= 13)
           : strongest.count >= 5 && (hcp >= 13 || effectivePower >= 15);
         shouldMatchSuit = dealerCanSupport || dealerHasOwnSuit || (partnerHasOpening && combinedPower >= 22);
@@ -2689,8 +3375,8 @@ export function getSuperBotBidWithReason(gameState: GameState, seat: Seat): BotB
       }
     }
 
-    // C. If opponent bid 1 Suit on Turn 4 and Dealer holds a balanced NT hand with stoppers (no opponent NT),
-    // Dealer can still legitimately bid 1 NT (or 2 NT) over 1 Suit!
+    // C. If opponent bid 1 Suit (or Turn 1 weak 2 Suit) and Dealer holds a balanced NT hand with stoppers (no opponent NT),
+    // Dealer can legitimately upgrade to 1 NT (or 2 NT over weak 2 Suit)!
     if (!opponentBidNT && highest.contractType === 'Suit' && highest.level === 1 && (balanced || ntReady) && ntStoppers >= 2) {
       if ((partnerHasOpening && hcp >= 10) || (!partnerPassed && hcp >= 15) || (partnerPassed && hcp >= 17)) {
         return {
@@ -2704,8 +3390,50 @@ export function getSuperBotBidWithReason(gameState: GameState, seat: Seat): BotB
         };
       }
     }
+    if (!opponentBidNT && oppHighestIsWeakPreempt && highest.contractType === 'Suit' && highest.level === 2 && (balanced || ntReady) && ntStoppers >= 3 && hcp >= 13) {
+      return {
+        bid: {
+          seat,
+          type: 'bid',
+          level: 2,
+          contractType: 'NT',
+        },
+        reason: `Turn 4 Dealer punished Turn 1 weak 2 Suit preempt with 2 NT (${hcp} HCP, ${ntStoppers} stoppers)`,
+      };
+    }
 
     return { bid: { seat, type: 'pass' }, reason: `Turn 4 Dealer passed: values insufficient to match safely` };
+  }
+
+  // =========================================================================
+  // TURN 3 SACRIFICE ESCALATION (BIDDING_CONVENTIONS.md Section 4.1)
+  // When Turn 1 partner bid weak 2 Suit AND Turn 3 is ALSO very weak,
+  // sacrifice-escalate to 3/4/5 Suit to block a threatening opponent bid!
+  // =========================================================================
+  if (
+    myTurnIndex === 2 &&
+    partnerAnalysis.isVeryWeakPreempt &&
+    !partnerAnalysis.isWinning &&
+    highest &&
+    highest.type === 'bid' &&
+    highest.level &&
+    !isCloseToElimination
+  ) {
+    const isTurn3AlsoVeryWeak =
+      hcp <= 5 &&
+      controls.winningCardsCount <= 2 &&
+      !controls.hasAny5PlusSuit &&
+      controls.controlledCount <= 1;
+    const isHighOpponentThreat =
+      highest.contractType === 'NT' || oppScore >= 6 || highest.level >= 3;
+    const sacrificeLevel = highest.level + 1;
+
+    if (isTurn3AlsoVeryWeak && isHighOpponentThreat && sacrificeLevel >= 3 && sacrificeLevel <= 5) {
+      return {
+        bid: { seat, type: 'bid', level: sacrificeLevel, contractType: 'Suit' },
+        reason: `Turn 3 sacrifice escalation to ${sacrificeLevel} Suit: both partners very weak, blocking threatening opponent ${highest.level} ${highest.contractType}`,
+      };
+    }
   }
 
   // 4. Partner is Currently Winning the Bid: Upgrades & Protection
@@ -2714,22 +3442,22 @@ export function getSuperBotBidWithReason(gameState: GameState, seat: Seat): BotB
     const pLevel = pBid?.level || 1;
     const pType = pBid?.contractType || 'Suit';
 
-    // Upgrade 4A: Partner is winning 1 Suit.
+    // Upgrade 4A: Partner is winning 1 Suit (Turn 1 promised ALL 4 suits controlled!).
     if (pLevel === 1 && pType === 'Suit') {
       // 4A-1: Game-winning 2 NT when close to victory or holding strong opening values:
       if (ntReady && ntStoppers >= 2 && (hcp >= 14 || (hcp >= 12 && isCloseToVictory))) {
         return {
           bid: { seat, type: 'bid', level: 2, contractType: 'NT' },
-          reason: `Raised partner's 1 Suit to 2 NT to seal match victory (+4 pts)`,
+          reason: `Raised partner's 1 Suit (4-suit control) to 2 NT to seal match victory (+4 pts)`,
         };
       }
 
       // 4A-2: High-Reward 1 NT Upgrade:
-      // Require solid 10+ HCP and at least 2 suit stoppers so we don't crash in 1NT
+      // Partner controls all 4 suits; with 10+ HCP upgrade to 1 NT for doubled points!
       if (ntReady && ntStoppers >= 2 && hcp >= 10) {
         return {
           bid: { seat, type: 'bid', level: 1, contractType: 'NT' },
-          reason: `Upgraded partner's 1 Suit to 1 NT for doubled points (+2 pts)`,
+          reason: `Upgraded partner's 1 Suit (4-suit control) to 1 NT for doubled points (+2 pts)`,
         };
       }
 
@@ -2742,23 +3470,47 @@ export function getSuperBotBidWithReason(gameState: GameState, seat: Seat): BotB
       }
     }
 
-    // Upgrade 4B: Partner is winning 1 NT (14-16 HCP balanced, doubled points).
+    // Upgrade 4B: Partner is winning 1 NT (Turn 1 promised 3/4 suits controlled — 1 suit missing!).
+    // Require >= 3 controls (or 12+ HCP with 2+ controls) to raise to 2 NT so we cover partner's missing suit!
     if (pType === 'NT' && pLevel === 1) {
-      if (hcp >= 8 && hcp <= 11 && (ntReady || strongest.count >= 5)) {
-        return {
-          bid: { seat, type: 'bid', level: 2, contractType: 'NT' },
-          reason: `Raised partner's 1 NT to 2 NT (+4 pts) with ${hcp} HCP`,
-        };
-      }
-      if (hcp >= 12) {
+      const hasStrongCoverage = !partnerAnalysis.missingOneSuitRisk
+        ? controls.controlledCount >= 2
+        : controls.controlledCount >= 3 || (controls.controlledCount >= 2 && hcp >= 12 && ntReady);
+      if (hasStrongCoverage && hcp >= 15 && controls.controlledCount >= 3) {
         return {
           bid: { seat, type: 'bid', level: 3, contractType: 'NT' },
-          reason: `Raised partner's 1 NT to 3 NT (+6 pts) with powerhouse ${hcp} HCP`,
+          reason: `Raised partner's 1 NT to 3 NT (+6 pts) with powerhouse ${hcp} HCP and ${controls.controlledCount}/4 controls`,
+        };
+      }
+      if (hasStrongCoverage && hcp >= 10 && (ntReady || strongest.count >= 5)) {
+        return {
+          bid: { seat, type: 'bid', level: 2, contractType: 'NT' },
+          reason: `Raised partner's 1 NT to 2 NT (+4 pts) with ${hcp} HCP and ${controls.controlledCount}/4 controls covering missing-suit risk`,
         };
       }
     }
 
-    // In all other cases: Partner already holds the winning bid!
+    // Upgrade 4C: Partner is winning Turn 1 3 Suit (two strong controlling suits).
+    // Deduce partner's likely 2 suits (the 2 suits where Turn 3 is shortest/weakest)
+    // and check if Turn 3 controls the OTHER 2 suits for a 3 NT upgrade!
+    if (pType === 'Suit' && pLevel === 3 && partnerAnalysis.hasTwoStrongSuits && !opponentBidNT) {
+      const suitsByMyWeakness = [...SUITS].sort(
+        (a, b) =>
+          controls.suitDetails[a].length * 2 +
+          controls.suitDetails[a].hcp -
+          (controls.suitDetails[b].length * 2 + controls.suitDetails[b].hcp)
+      );
+      const myTwoCoveredSuits = suitsByMyWeakness.slice(2); // The 2 suits I hold best (complementary to partner)
+      const bothComplementControlled = myTwoCoveredSuits.every((s) => controls.suitDetails[s].isControlled);
+      if (bothComplementControlled && ntReady && (hcp >= 13 || (hcp >= 11 && isCloseToVictory))) {
+        return {
+          bid: { seat, type: 'bid', level: 3, contractType: 'NT' },
+          reason: `Upgraded partner's two-suited 3 Suit to 3 NT: deduced partner holds ${suitsByMyWeakness[0]}/${suitsByMyWeakness[1]} while covering ${myTwoCoveredSuits.join('/')}`,
+        };
+      }
+    }
+
+    // In all other cases (including Turn 1 weak 2 Suit): Partner holds winning bid -> Pass!
     return { bid: { seat, type: 'pass' }, reason: `Passed to protect partner's winning contract at lowest level` };
   }
 

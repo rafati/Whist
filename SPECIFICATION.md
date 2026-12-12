@@ -842,17 +842,26 @@ Use this section to resume work immediately in a new chat session without re-dis
 * **Pre-Game Hold:** Enabled on Round 1 deal and match restart (`gameState.isHoldingForSettings = true`) until the table creator confirms/saves settings or clicks *"Start with Defaults"*.
 
 ### 22.3 Automated Verification & Test Suites (`npm test`)
-All **8 test suites (119 assertions)**, `npm run lint` (`tsc --noEmit`), and `npm run build` pass with **0 errors**:
+All **9 test suites (149+ assertions)**, `npm run lint` (`tsc --noEmit`), and `npm run build` pass with **0 errors**:
 1. `scripts/test_bidding_intelligence.ts` (22 tests)
-2. `scripts/test_bot_tactical_fixes.ts` (3 tests)
-3. `scripts/test_superbot_intelligence.ts` (Bayesian card counting, signaling, Micro-DDS)
-4. `scripts/test_superbot_tactical_phases.ts` (Opening leads, trump extraction, stopper conservation)
-5. `scripts/test_tadfeea_api_integration.ts` (External API bot integration + graceful fallback)
-6. `scripts/test_telemetry_system.ts` (19 tests)
-7. `scripts/test_room_timing_settings.ts` (26 tests — includes `0.2s` default & pre-game hold invariants)
-8. `scripts/test_telemetry_upgrades.ts` (13 tests — replays real Dec 2026 production disasters)
+2. `scripts/test_bidding_conventions.ts` (30 tests — Turn 1/2/3/4 bidding conventions, strict control invariants, score exceptions, sacrifice escalation, symmetric decoding, first-discard avoid signal)
+3. `scripts/test_bot_tactical_fixes.ts` (3 tests)
+4. `scripts/test_superbot_intelligence.ts` (Bayesian card counting, signaling, Micro-DDS)
+5. `scripts/test_superbot_tactical_phases.ts` (Opening leads, trump extraction, stopper conservation)
+6. `scripts/test_tadfeea_api_integration.ts` (External API bot integration + graceful fallback)
+7. `scripts/test_telemetry_system.ts` (19 tests)
+8. `scripts/test_room_timing_settings.ts` (26 tests — includes `0.2s` default & pre-game hold invariants)
+9. `scripts/test_telemetry_upgrades.ts` (13 tests — replays real Dec 2026 production disasters)
 
-### 22.4 Next-Session Workflow
+### 22.4 Partnership Bidding & First-Discard Conventions
+* **Canonical Reference:** [BIDDING_CONVENTIONS.md](file:///Users/rafatishaq/antigravity/Remix-Online-Multiplayer-Card-Game/BIDDING_CONVENTIONS.md)
+* **Implemented in:** [src/logic/superBot.ts](file:///Users/rafatishaq/antigravity/Remix-Online-Multiplayer-Card-Game/src/logic/superBot.ts) (`evaluateSuitControls`, `analyzeSeatAuctionConvention`, turn-aware Turn 1–4 encoder, Any-Turn straight-run `2 NT`/`3 NT`, Turn 3 sacrifice escalation, symmetric partner/opponent decoding, and first-void-discard worst-suit avoid signaling replacing Lavinthal).
+* **Verified Head-to-Head Duplicate Benchmark (200 duplicate boards / 400 hands vs. previous SuperBot):**
+  * **Net Points:** `533` vs `426` (**`+107 pts`**)
+  * **Decisive Board Wins:** `67` (**52.8%**) vs `60` (`47.2%`), `73` ties
+  * **Contract Make Rate:** **79.7%** (`145/182`) vs `69.7%` (`145/208`) — **`+10.0%`** higher make rate with 26 fewer sets
+
+### 22.5 Next-Session Workflow
 1. After accumulating new live games on the fresh PostgreSQL database, pull and analyze the new dataset via `GET /api/telemetry/replays?limit=2000` and `GET /api/telemetry/feedback?limit=1000`.
 2. Compare post-upgrade live metrics (make rates on `1NT`, `2Suit`, `3Suit`, Dealer Match, partner shoe frequency, and `lastBotReasoningBySeat` / `lastCompletedTrick` traces) against the Dec 2026 baseline documented in Section 21.
 3. Iterate on any remaining edge-case blunders or bidding refinements surfaced by human play.

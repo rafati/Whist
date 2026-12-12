@@ -456,19 +456,20 @@ function testPartnershipSignaling() {
   assert(partnerCountOdd === 'odd', `Expected 'odd' count signal, got ${partnerCountOdd}`);
   console.log('✓ Partner count correctly deduced: 8-then-2 is even, 2-then-7 is odd.');
 
-  // Test 2E: Suit-Preference Discards (Lavinthal)
-  console.log('-> Subtest 2E: Suit-Preference Discard & Interpretation...');
+  // Test 2E: Worst-Suit Lowest-Card Void Discard & First-Discard Avoid Signal
+  console.log('-> Subtest 2E: Worst-Suit Lowest-Card Discard & First-Discard Avoid Signal...');
   // Led suit: Clubs (C). Trump: None (NT).
   // South is void in Clubs. South holds:
-  // - Strong Spades (AS, KS, QS - High outside suit)
-  // - Weak Diamonds (3D, 2D - Low outside suit)
-  // - Discardable Hearts: [9H, 2H]
+  // - Strong Spades (AS, KS, QS)
+  // - Medium Hearts (QH, 9H, 2H)
+  // - Worst suit Diamonds (3D, 2D) -> MUST discard lowest card 2D!
   const stateDiscard = createMockGameState({
     hands: {
       South: [
         { id: 'AS', rank: 'A', suit: 'S' },
         { id: 'KS', rank: 'K', suit: 'S' },
         { id: 'QS', rank: 'Q', suit: 'S' },
+        { id: 'QH', rank: 'Q', suit: 'H' },
         { id: '9H', rank: '9', suit: 'H' },
         { id: '2H', rank: '2', suit: 'H' },
         { id: '3D', rank: '3', suit: 'D' },
@@ -482,14 +483,14 @@ function testPartnershipSignaling() {
   });
 
   const legalDiscards = stateDiscard.hands.South;
-  const discardHigh = getSuitPreferenceDiscard(stateDiscard, 'South', legalDiscards, 'NT');
-  console.log(`With strong Spades, discard choice from Hearts: ${discardHigh.id}`);
+  const discardLowest = getSuitPreferenceDiscard(stateDiscard, 'South', legalDiscards, 'NT');
+  console.log(`With worst suit Diamonds [3D, 2D], discard choice: ${discardLowest.id}`);
   assert(
-    discardHigh.suit === 'H' && RANK_VALUES[discardHigh.rank] >= 7,
-    `Expected high discard in Hearts (e.g. 9H) to signal preference for Spades, got ${discardHigh.id}`
+    discardLowest.id === '2D',
+    `Expected lowest card of worst suit (2D) to signal avoid Diamonds, got ${discardLowest.id}`
   );
 
-  // Now test partner's interpretation of South's discard:
+  // Now test partner's interpretation of South's FIRST void discard:
   const stateDecodeDiscard = createMockGameState({
     tricksHistory: [
       mockTrick(
@@ -500,21 +501,34 @@ function testPartnershipSignaling() {
           { seat: 'West', card: { id: 'AC', rank: 'A', suit: 'C' } },
           { seat: 'North', card: { id: '3C', rank: '3', suit: 'C' } },
           { seat: 'East', card: { id: '4C', rank: '4', suit: 'C' } },
-          { seat: 'South', card: { id: '9H', rank: '9', suit: 'H' } }, // South discarded 9H!
+          { seat: 'South', card: { id: '2D', rank: '2', suit: 'D' } }, // First void discard = Diamonds!
         ],
         'West',
         { id: 'AC', rank: 'A', suit: 'C' }
       ),
+      mockTrick(
+        2,
+        'West',
+        'C',
+        [
+          { seat: 'West', card: { id: 'KC', rank: 'K', suit: 'C' } },
+          { seat: 'North', card: { id: '5C', rank: '5', suit: 'C' } },
+          { seat: 'East', card: { id: '6C', rank: '6', suit: 'C' } },
+          { seat: 'South', card: { id: '2H', rank: '2', suit: 'H' } }, // Second discard = Hearts (secondary)
+        ],
+        'West',
+        { id: 'KC', rank: 'K', suit: 'C' }
+      ),
     ],
     trumpSuit: 'NT',
   });
-  const signaledSuit = interpretPartnerDiscard(stateDecodeDiscard, 'North', 'NT');
-  console.log(`Partner (North) decodes South's 9H discard: preferred suit = ${signaledSuit}`);
+  const avoidSuit = interpretPartnerDiscard(stateDecodeDiscard, 'North', 'NT');
+  console.log(`Partner (North) decodes South's FIRST void discard: avoid suit = ${avoidSuit}`);
   assert(
-    signaledSuit === 'S',
-    `Expected high discard (9H) to signal higher-ranking outside suit (Spades), got ${signaledSuit}`
+    avoidSuit === 'D',
+    `Expected FIRST void discard (2D) to signal avoid Diamonds (D), got ${avoidSuit}`
   );
-  console.log('✓ Suit-preference discard correctly signals higher/lower suit via discard rank.');
+  console.log('✓ Worst-suit lowest-card discard & first-discard avoid signal verified.');
 }
 
 // ============================================================================
@@ -1103,8 +1117,8 @@ function testRobustDefenseAndSignals() {
   );
   console.log('✓ Count signal correctly ignores trick-taking honors.');
 
-  // Test 5F: Discard Interpretation with 1 Side Suit Remaining
-  console.log('-> Subtest 5F: Discard Interpretation with 1 Side Suit Remaining...');
+  // Test 5F: First-Discard Avoid Signal Interpretation
+  console.log('-> Subtest 5F: First-Discard Avoid Signal Interpretation...');
   const stateSingleSideSuit = createMockGameState({
     declarer: 'East',
     trumpSuit: 'S',
@@ -1117,20 +1131,20 @@ function testRobustDefenseAndSignals() {
           { seat: 'East', card: { id: 'AH', rank: 'A', suit: 'H' } },
           { seat: 'South', card: { id: '3H', rank: '3', suit: 'H' } },
           { seat: 'West', card: { id: '4H', rank: '4', suit: 'H' } },
-          { seat: 'North', card: { id: '9D', rank: '9', suit: 'D' } }, // Discarded Diamonds. Trump is S, led is H -> only C remains!
+          { seat: 'North', card: { id: '2D', rank: '2', suit: 'D' } }, // First void discard = Diamonds (worst suit)
         ],
         'East',
         { id: 'AH', rank: 'A', suit: 'H' }
       ),
     ],
   });
-  const decodedSingle = interpretPartnerDiscard(stateSingleSideSuit, 'South', 'S');
-  console.log(`Partner discarded 9D on Heart lead with Spade trump -> decoded preference: ${decodedSingle}`);
+  const decodedAvoid = interpretPartnerDiscard(stateSingleSideSuit, 'South', 'S');
+  console.log(`Partner discarded 2D on Heart lead with Spade trump -> decoded avoid suit: ${decodedAvoid}`);
   assert(
-    decodedSingle === 'C',
-    `Expected sole outside suit 'C', got ${decodedSingle}`
+    decodedAvoid === 'D',
+    `Expected avoided worst suit 'D', got ${decodedAvoid}`
   );
-  console.log('✓ Discard preference correctly identifies sole outside suit.');
+  console.log('✓ First-discard avoid signal correctly identifies worst suit to avoid.');
 }
 
 // ============================================================================
