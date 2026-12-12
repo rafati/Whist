@@ -11,7 +11,7 @@
 import pg from 'pg';
 import fs from 'fs';
 import path from 'path';
-import { Card, ContractType, PlayedCard, Seat, ThrowableObjectType, TrumpSuit } from '../types.ts';
+import { Card, ContractType, PlayedCard, Seat, ThrowableObjectType, TrickResult, TrumpSuit } from '../types.ts';
 
 export interface PlayerSeatInfo {
   isBot: boolean;
@@ -65,6 +65,7 @@ export interface BotFeedbackRecord {
     };
     botHandRemaining?: Card[];
     currentTrick?: PlayedCard[];
+    lastCompletedTrick?: TrickResult;
     contract?: {
       declarer: Seat | null;
       trumpSuit: TrumpSuit | null;

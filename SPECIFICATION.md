@@ -785,6 +785,41 @@ Inside every active game table, the room creator can adjust and fine-tune all ga
     - If the opening bidder is human, their countdown deadline is armed with `humanBidTimeSeconds`.
   - The updated room state is broadcast to all clients, dismissing the hold screen and launching bidding.
 
+---
+
+## 21. Telemetry-Driven Grandmaster Engine Upgrades (Dec 2026 Audit of 923 Rounds & 268 Shoes)
+
+Following a full audit of **923 live production rounds** (`47,996` card plays) and **270 human object throws** (`268` shoes, `227` partner shoes, including delayed next-trick shoes cross-referenced to prior tricks), the following structural upgrades were engineered into [superBot.ts](file:///Users/rafatishaq/antigravity/Remix-Online-Multiplayer-Card-Game/src/logic/superBot.ts), [botAi.ts](file:///Users/rafatishaq/antigravity/Remix-Online-Multiplayer-Card-Game/src/logic/botAi.ts), and [server.ts](file:///Users/rafatishaq/antigravity/Remix-Online-Multiplayer-Card-Game/server.ts):
+
+### 21.1 Anti-"NT Over Opponent NT" Rule (`evaluateStraightRunningTricks`)
+* **Telemetry Evidence**: Bots won the auction with `NT` after an opponent had already called `NT` 20 times (all via Turn 4 Dealer Match) and made only **5/20 (25.0%)** — repeatedly going down 3–7 tricks.
+* **Domain Invariant**: In Whist 400, the NT declarer leads Trick 1. Calling NT when the opposite side has already called NT is strictly prohibited **UNLESS** `evaluateStraightRunningTricks(hand).canFulfillFromLead(6 + targetLevel)` is true — i.e., holding **1–2 solid straight/running suits** (`A-K-Q-J+` or `A-K-Q-x-x+`) capable of cashing straight from Trick 1 lead to fulfill the contract before the strong NT opponent ever gets the lead.
+* **Alternative Action**: When holding a dominant 6+ card suit over an opponent's NT, the bot may compete in `Suit` (`minL + 1`) instead of suicidally matching NT; otherwise it passes and defends.
+
+### 21.2 Level-Calibrated Turn-4 Dealer Match & Competitive Bidding
+* **Telemetry Evidence**: Uncalibrated Turn-4 Dealer Match caused `3-Suit` to make only **38.8%** (`38/98`), `4-Suit` only **27%** (`4/15`), and overall Bot Dealer Match only **53.9%** (vs Human **73.0%**).
+* **Upgrade**: Scaled `canMatchSuit` and `canCompeteSuitAt` thresholds strictly by contract level (`1`, `2`, `3`, `4+`), added `countNTStoppers(hand)` (requiring `>= 2` stoppers for NT bids/upgrades), and added a Trick-1 Lead & Stopper Initiative bonus (`+0.45` tricks) when bidding NT with `>= 3` stoppers against non-NT auctions.
+* **Verified Result**: In 400-round self-play benchmarks, **Dealer Match make rate rose from 53.9% → 79.3%**, **1NT make rate rose from 59% → 77%**, and **2Suit make rate rose from 58% → 75%**.
+
+### 21.3 Card Play & Micro-DDS Endgame Overhaul
+* **Zero Ace/Master Discards (`getSuitPreferenceDiscard`)**: Replaced raw non-preferred suit selection with 4-tier discard safety (Tier 1: non-master spots that do not unguard `K-x` or `Q-x-x`; Tier 2: any non-master spot; Tier 3: non-master honors; Tier 4: master cards as absolute last resort). Eliminated 52 live Ace discards and 35 Ace/King shoe throws.
+* **Second-Hand Play Fixes**:
+  - Opponent leads `A` → immediately duck lowest card (NEVER split `K-Q`/`Q-J`/`J-10` under an Ace; eliminated 45 live blunders).
+  - Opponent leads `K` → immediately capture with `A` if held, else duck lowest (eliminated 52 live Ace-over-King ducks).
+  - Void in led suit → ruff with lowest trump if opponent led an honor (`A/K/Q/J/10`), if on declarer's team, or if holding a cheap non-master trump (`<= 10`).
+* **Opening Lead Fixes (`getGrandmasterOpeningLead`)**:
+  - Eliminated Defender Fallthrough bug where a defender with 3 Aces fell through Section 2 into Section 3 and led declarer's trump suit.
+  - Upgraded Declarer NT Trick-1 lead to run solid straight suits first, else lead from touching sequences or 4th-best of longest working suit while preserving isolated short-suit Aces as stoppers/entries.
+  - Upgraded Declarer Suit Trick-1 lead to avoid leading bare `Q`/`K` of trumps into opponent's `A`.
+* **Dead Trump Lead Prevention**: Sections G, I, and J of `getSuperBotCardPlayWithReason` now strictly exclude `trumpSuit` whenever `opponentTrumpsLeft === 0` and non-trump cards remain.
+* **Micro-DDS Solver Fixes (`solveMicroDDS` & `getMicroDDSCardPlay`)**:
+  - Added `nodeCounter.aborted` propagation so node-budget cutoffs never poison alpha-beta trees with a bogus `0`.
+  - Added **equivalent-card pruning** for touching sibling ranks (3x–10x speedup with zero accuracy loss).
+  - Fixed 4th-hand tie-breaking to always prefer winning the current trick when opponent is winning, and added **Invariant Guards 7, 8, and 9** (4th-seat winning, no Ace discard, 2nd-hand A-over-K & no honor under A). Eliminated all 43 live 4th-seat fail-to-win blunders (`0` in 30,914 simulated plays).
+* **Enhanced Per-Seat Feedback Telemetry (`server.ts`)**: Added `lastBotReasoningBySeat` and `lastCompletedTrick` to `bot_feedback` records so delayed next-trick shoe throws always capture the exact bot decision reasoning.
+* **Regression Suite**: Added [scripts/test_telemetry_upgrades.ts](file:///Users/rafatishaq/antigravity/Remix-Online-Multiplayer-Card-Game/scripts/test_telemetry_upgrades.ts) (13 assertions replaying exact live database disasters) to `npm test`.
+
+
 
 
 

@@ -151,6 +151,19 @@ export interface GameState {
     reason: string;
     timestamp: number;
   } | null;
+  lastBotReasoningBySeat?: Partial<
+    Record<
+      Seat,
+      {
+        seat: Seat;
+        action: 'bid' | 'play';
+        cardId?: string;
+        bidText?: string;
+        reason: string;
+        timestamp: number;
+      }
+    >
+  >;
 }
 
 export interface RoomTimingSettings {

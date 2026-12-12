@@ -513,13 +513,16 @@ async function handleBotBid(roomId: string, seat: Seat, isHumanTimeoutAutoPlay =
   }
 
   if (bid && botReason) {
-    room.gameState.lastBotReasoning = {
+    const entry = {
       seat,
-      action: 'bid',
+      action: 'bid' as const,
       bidText: bid.type === 'pass' ? 'Pass' : `${bid.level} ${bid.contractType}`,
       reason: botReason,
       timestamp: Date.now(),
     };
+    room.gameState.lastBotReasoning = entry;
+    if (!room.gameState.lastBotReasoningBySeat) room.gameState.lastBotReasoningBySeat = {};
+    room.gameState.lastBotReasoningBySeat[seat] = entry;
   }
 
   if (isHumanTimeoutAutoPlay) {
@@ -627,13 +630,16 @@ async function handleBotPlayCard(roomId: string, seat: Seat, isHumanTimeoutAutoP
   }
 
   if (card && botReason) {
-    room.gameState.lastBotReasoning = {
+    const entry = {
       seat,
-      action: 'play',
+      action: 'play' as const,
       cardId: card.id,
       reason: botReason,
       timestamp: Date.now(),
     };
+    room.gameState.lastBotReasoning = entry;
+    if (!room.gameState.lastBotReasoningBySeat) room.gameState.lastBotReasoningBySeat = {};
+    room.gameState.lastBotReasoningBySeat[seat] = entry;
   }
 
   if (isHumanTimeoutAutoPlay) {
@@ -1550,7 +1556,13 @@ wss.on('connection', (ws) => {
           const sentiment: 'bad_move' | 'good_move' | 'neutral' =
             msg.objectType === 'shoe' ? 'bad_move' : msg.objectType === 'medal' ? 'good_move' : 'neutral';
           const botEngine = room.botEngines?.[msg.toSeat] || room.defaultBotEngine || room.botDifficulty || 'super';
-          const lastReason = room.gameState.lastBotReasoning?.seat === msg.toSeat ? room.gameState.lastBotReasoning : undefined;
+          const lastReason =
+            room.gameState.lastBotReasoningBySeat?.[msg.toSeat] ||
+            (room.gameState.lastBotReasoning?.seat === msg.toSeat ? room.gameState.lastBotReasoning : undefined);
+          const lastCompletedTrick =
+            room.gameState.tricksHistory && room.gameState.tricksHistory.length > 0
+              ? room.gameState.tricksHistory[room.gameState.tricksHistory.length - 1]
+              : undefined;
 
           const feedbackRecord: BotFeedbackRecord = {
             id: `fb_${now}_${Math.random().toString(36).substring(2, 7)}`,
@@ -1570,6 +1582,7 @@ wss.on('connection', (ws) => {
               lastReasoning: lastReason,
               botHandRemaining: room.gameState.hands?.[msg.toSeat] ? [...room.gameState.hands[msg.toSeat]] : undefined,
               currentTrick: room.gameState.currentTrick ? [...room.gameState.currentTrick] : undefined,
+              lastCompletedTrick,
               contract: room.gameState.winningBid
                 ? {
                     declarer: room.gameState.declarer,

@@ -22,7 +22,7 @@ interface RoomSettingsModalProps {
   isOpen: boolean;
   onClose: () => void;
   room: Room;
-  myUser: UserProfile;
+  myUser: UserProfile | null;
   isHoldingGame?: boolean;
   onStartWithDefaults?: () => void;
   onUpdateTimingSettings: (settings: RoomTimingSettings, startBidding?: boolean) => void;
@@ -102,7 +102,7 @@ export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
 
   // Determine if the current user is the creator/host of this specific game
   const isHost =
-    room.hostId === myUser.id ||
+    room.hostId === myUser?.id ||
     room.hostId === 'system' ||
     Object.values(room.seats).filter((p) => p && !p.isBot).length <= 1;
 

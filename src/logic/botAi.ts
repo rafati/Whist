@@ -136,30 +136,62 @@ export function getBotBid(gameState: GameState, seat: Seat): Bid {
 
     const privileges = getDealerPrivileges(highest);
 
-    // Dealer privilege match Suit:
-    const canSupportPartnerSuit = partnerOpened && strongest.count >= 4 && hcp >= 8;
-    const canMatchOwnSuit = strongest.count >= 5 && hcp >= 10;
-    if (privileges.canMatchSuit && privileges.matchedSuitLevel && (canSupportPartnerSuit || canMatchOwnSuit)) {
-      return {
-        seat,
-        type: 'bid',
-        level: privileges.matchedSuitLevel,
-        contractType: 'Suit',
-        isDealerPrivilegeMatch: true,
-      };
+    // Dealer privilege match Suit (level-calibrated):
+    if (privileges.canMatchSuit && privileges.matchedSuitLevel) {
+      const mLvl = privileges.matchedSuitLevel;
+      const canSupportPartnerSuit =
+        mLvl <= 2
+          ? partnerOpened && strongest.count >= 4 && hcp >= 8
+          : partnerOpened && strongest.count >= 5 && hcp >= 11;
+      const canMatchOwnSuit =
+        mLvl === 1
+          ? strongest.count >= 5 && hcp >= 10
+          : mLvl === 2
+          ? strongest.count >= 5 && hcp >= 12
+          : strongest.count >= 6 && hcp >= 14;
+      if (canSupportPartnerSuit || canMatchOwnSuit) {
+        return {
+          seat,
+          type: 'bid',
+          level: mLvl,
+          contractType: 'Suit',
+          isDealerPrivilegeMatch: true,
+        };
+      }
     }
 
-    // Dealer privilege match NT:
-    const canSupportPartnerNT = partnerOpened && (balanced || ntReady) && hcp >= 9;
-    const canMatchOwnNT = (balanced || ntReady) && hcp >= 12;
-    if (privileges.canMatchNT && privileges.matchedNTLevel && (canSupportPartnerNT || canMatchOwnNT)) {
-      return {
-        seat,
-        type: 'bid',
-        level: privileges.matchedNTLevel,
-        contractType: 'NT',
-        isDealerPrivilegeMatch: true,
-      };
+    // Dealer privilege match NT: ONLY if holding 1-2 straight running suits that can fulfill the contract from Trick 1 lead!
+    if (privileges.canMatchNT && privileges.matchedNTLevel) {
+      const targetTricks = 6 + privileges.matchedNTLevel;
+      const TOP_ORDER = ['A', 'K', 'Q', 'J', '10', '9', '8', '7'];
+      let solidRunTricks = 0;
+      let straightSuits = 0;
+      for (const s of SUITS) {
+        const cards = hand.filter((c) => c.suit === s).sort((a, b) => RANK_VALUES[b.rank] - RANK_VALUES[a.rank]);
+        let run = 0;
+        for (let i = 0; i < TOP_ORDER.length && i < cards.length; i++) {
+          if (cards[i].rank === TOP_ORDER[i]) run++;
+          else break;
+        }
+        let sRun = run;
+        if (run >= 4 && cards.length >= 4) {
+          sRun = cards.length;
+          straightSuits++;
+        } else if (run >= 3 && cards.length >= 5) {
+          sRun = cards.length >= 6 ? cards.length : cards.length - 1;
+          straightSuits++;
+        }
+        solidRunTricks += sRun;
+      }
+      if (straightSuits >= 1 && solidRunTricks >= targetTricks) {
+        return {
+          seat,
+          type: 'bid',
+          level: privileges.matchedNTLevel,
+          contractType: 'NT',
+          isDealerPrivilegeMatch: true,
+        };
+      }
     }
 
     // Cannot match or insufficient hand
