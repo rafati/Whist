@@ -819,6 +819,45 @@ Following a full audit of **923 live production rounds** (`47,996` card plays) a
 * **Enhanced Per-Seat Feedback Telemetry (`server.ts`)**: Added `lastBotReasoningBySeat` and `lastCompletedTrick` to `bot_feedback` records so delayed next-trick shoe throws always capture the exact bot decision reasoning.
 * **Regression Suite**: Added [scripts/test_telemetry_upgrades.ts](file:///Users/rafatishaq/antigravity/Remix-Online-Multiplayer-Card-Game/scripts/test_telemetry_upgrades.ts) (13 assertions replaying exact live database disasters) to `npm test`.
 
+---
+
+## 22. Current Deployment Status & Session Handoff (Dec 2026)
+
+Use this section to resume work immediately in a new chat session without re-discovering system state.
+
+### 22.1 Live Production Environment
+* **Production URL:** `https://whist-jfvx.onrender.com`
+* **Git Branch:** `main` (auto-deploys to Render on push to `origin/main`)
+* **Database:** Fresh blank PostgreSQL database provisioned on **Dec 12, 2026** (tables `match_replays` and `bot_feedback` auto-created on server boot via `initTelemetryDatabase()` in [src/services/telemetryDb.ts](file:///Users/rafatishaq/antigravity/Remix-Online-Multiplayer-Card-Game/src/services/telemetryDb.ts)) so all new logs reflect the upgraded Grandmaster AI engine cleanly.
+* **Live Telemetry Endpoints:**
+  * Stats: `GET https://whist-jfvx.onrender.com/api/telemetry/stats`
+  * Match Replays: `GET https://whist-jfvx.onrender.com/api/telemetry/replays?limit=2000`
+  * Human Feedback (Shoes / Medals): `GET https://whist-jfvx.onrender.com/api/telemetry/feedback?limit=1000`
+  * CLI Analyzer: `npx tsx scripts/analyze_telemetry.ts --remote`
+
+### 22.2 Active Default Room Timing Settings (`DEFAULT_ROOM_TIMING_SETTINGS`)
+* **Human Bid Time:** `20s` | **Human Declare Time:** `20s` | **Human Play Card Time:** `15s`
+* **Bot Bid Delay:** `2.5s` | **Bot Declare Delay:** `2.5s` | **Bot Card Play Delay:** **`0.2s`** (updated Dec 12, 2026)
+* **Trick Review Pause:** `0.8s`
+* **Pre-Game Hold:** Enabled on Round 1 deal and match restart (`gameState.isHoldingForSettings = true`) until the table creator confirms/saves settings or clicks *"Start with Defaults"*.
+
+### 22.3 Automated Verification & Test Suites (`npm test`)
+All **8 test suites (119 assertions)**, `npm run lint` (`tsc --noEmit`), and `npm run build` pass with **0 errors**:
+1. `scripts/test_bidding_intelligence.ts` (22 tests)
+2. `scripts/test_bot_tactical_fixes.ts` (3 tests)
+3. `scripts/test_superbot_intelligence.ts` (Bayesian card counting, signaling, Micro-DDS)
+4. `scripts/test_superbot_tactical_phases.ts` (Opening leads, trump extraction, stopper conservation)
+5. `scripts/test_tadfeea_api_integration.ts` (External API bot integration + graceful fallback)
+6. `scripts/test_telemetry_system.ts` (19 tests)
+7. `scripts/test_room_timing_settings.ts` (26 tests — includes `0.2s` default & pre-game hold invariants)
+8. `scripts/test_telemetry_upgrades.ts` (13 tests — replays real Dec 2026 production disasters)
+
+### 22.4 Next-Session Workflow
+1. After accumulating new live games on the fresh PostgreSQL database, pull and analyze the new dataset via `GET /api/telemetry/replays?limit=2000` and `GET /api/telemetry/feedback?limit=1000`.
+2. Compare post-upgrade live metrics (make rates on `1NT`, `2Suit`, `3Suit`, Dealer Match, partner shoe frequency, and `lastBotReasoningBySeat` / `lastCompletedTrick` traces) against the Dec 2026 baseline documented in Section 21.
+3. Iterate on any remaining edge-case blunders or bidding refinements surfaced by human play.
+
+
 
 
 
