@@ -1,8 +1,8 @@
 {
-  "version": "3.5.3988",
-  "lastUpdated": "2026-12-13T10:38:10.919Z",
-  "totalSimulatedHands": 795425,
-  "totalMatchesTrained": 112410,
+  "version": "3.5.3989",
+  "lastUpdated": "2026-12-13T12:49:35.042Z",
+  "totalSimulatedHands": 795545,
+  "totalMatchesTrained": 112425,
   "blunderMetrics": {
     "partnerOvertrumpsTotal": 4,
     "deadTrumpLeadsTotal": 75
@@ -102,8 +102,8 @@
     }
   ],
   "partnershipCoefficients": {
-    "fitBonus8Trumps": 2,
-    "fitBonus9PlusTrumps": 3.65,
+    "fitBonus8Trumps": 2.15,
+    "fitBonus9PlusTrumps": 3.8,
     "voidBonus": 4.5,
     "singletonBonus": 2.8,
     "doubletonBonus": 1.6,
@@ -123,18 +123,18 @@
     "declarerTrumpDrawThreshold": 10
   },
   "lastChangeSummary": {
-    "previousVersion": "3.5.3987",
-    "summary": "Promoted v3.5.3988 over v3.5.3987 (stronger_trump_fit_bonus): won 60% of duplicate boards (+2 net pts, 0 blunders) across 60 boards (2 live + 58 fresh).",
+    "previousVersion": "3.5.3988",
+    "summary": "Promoted v3.5.3989 over v3.5.3988 (stronger_trump_fit_bonus): won 57.9% of duplicate boards (+11 net pts, blunders 7 <= 7) across 60 boards (4 live + 55 fresh).",
     "changes": [
-      "Increased 8-card trump fit bonus from 1.85 to 2.00 (+0.15) to value confirmed 8-card trump fits higher.",
-      "Increased 9+ card trump fit bonus from 3.50 to 3.65 (+0.15) to bid more aggressively with dominant trump length."
+      "Increased 8-card trump fit bonus from 2.00 to 2.15 (+0.15) to value confirmed 8-card trump fits higher.",
+      "Increased 9+ card trump fit bonus from 3.65 to 3.80 (+0.15) to bid more aggressively with dominant trump length."
     ],
     "benchmark": {
-      "duplicateWinRate": 60,
-      "netPointsDiff": 2,
+      "duplicateWinRate": 57.9,
+      "netPointsDiff": 11,
       "boardsEvaluated": 60,
-      "liveHandsAnalyzed": 2,
-      "casualWinRate": 68.2
+      "liveHandsAnalyzed": 4,
+      "casualWinRate": 100
     }
   }
 }
