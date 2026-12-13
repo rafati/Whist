@@ -30,6 +30,7 @@ import {
   getSuperBotCardPlay,
   getSuperBotDeclaredSuit,
 } from './superBot.ts';
+import type { BotPolicyData } from '../data/botPolicy.ts';
 
 export type BotStrategy = 'casual' | 'super';
 
@@ -71,9 +72,14 @@ export interface SimulationResult {
 }
 
 // Helper to get bid according to team strategy
-function getBidForSeat(state: GameState, seat: Seat, strategy: BotStrategy): Bid {
+function getBidForSeat(
+  state: GameState,
+  seat: Seat,
+  strategy: BotStrategy,
+  policyOverride?: BotPolicyData
+): Bid {
   if (strategy === 'super') {
-    return getSuperBotBid(state, seat);
+    return getSuperBotBid(state, seat, policyOverride);
   }
   return getBotBid(state, seat);
 }
@@ -87,9 +93,15 @@ function getDeclaredSuitForSeat(state: GameState, seat: Seat, strategy: BotStrat
 }
 
 // Helper to get card play according to team strategy
-function getCardPlayForSeat(state: GameState, seat: Seat, trump: TrumpSuit, strategy: BotStrategy): Card {
+function getCardPlayForSeat(
+  state: GameState,
+  seat: Seat,
+  trump: TrumpSuit,
+  strategy: BotStrategy,
+  policyOverride?: BotPolicyData
+): Card {
   if (strategy === 'super') {
-    return getSuperBotCardPlay(state, seat, trump);
+    return getSuperBotCardPlay(state, seat, trump, policyOverride);
   }
   return getBotCardPlay(state, seat, trump);
 }
@@ -99,16 +111,19 @@ export function simulateSingleRound(
   state: GameState,
   teamAStrategy: BotStrategy,
   teamBStrategy: BotStrategy,
-  telemetry?: BlunderTelemetry
+  telemetry?: BlunderTelemetry,
+  policyOverrides?: { teamA?: BotPolicyData; teamB?: BotPolicyData }
 ): GameState {
   let curState = { ...state };
   const getStrategy = (seat: Seat) => (getTeam(seat) === 'TeamA' ? teamAStrategy : teamBStrategy);
+  const getPolicyForSeat = (seat: Seat) =>
+    getTeam(seat) === 'TeamA' ? policyOverrides?.teamA : policyOverrides?.teamB;
 
   // 1. Auction Phase (4 turns)
   while (curState.phase === 'bidding' && curState.currentBidder) {
     const seat = curState.currentBidder;
     const strat = getStrategy(seat);
-    const bid = getBidForSeat(curState, seat, strat);
+    const bid = getBidForSeat(curState, seat, strat, getPolicyForSeat(seat));
 
     const isDealer = curState.dealer === seat;
     const isFinalTurn = curState.auctionTurnsCount === 3;
@@ -171,7 +186,7 @@ export function simulateSingleRound(
     const seat = curState.currentTurn;
     const strat = getStrategy(seat);
     const trump = curState.trumpSuit!;
-    const card = getCardPlayForSeat(curState, seat, trump, strat);
+    const card = getCardPlayForSeat(curState, seat, trump, strat, getPolicyForSeat(seat));
     const seatTeam = getTeam(seat);
     const hand = curState.hands[seat];
     const isNT = trump === 'NT';

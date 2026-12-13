@@ -11,6 +11,7 @@
     "clean": "rm -rf dist server.js",
     "train": "tsx scripts/train.ts",
     "ai-optimize": "tsx scripts/ai_optimize_superbot.ts",
+    "optimize-live": "tsx scripts/optimize_bot_live.ts",
     "test": "tsx scripts/test_bidding_intelligence.ts && tsx scripts/test_bidding_conventions.ts && tsx scripts/test_bot_tactical_fixes.ts && tsx scripts/test_superbot_intelligence.ts && tsx scripts/test_superbot_tactical_phases.ts && tsx scripts/test_tadfeea_api_integration.ts && tsx scripts/test_telemetry_system.ts && tsx scripts/test_room_timing_settings.ts && tsx scripts/test_telemetry_upgrades.ts",
     "lint": "tsc --noEmit"
   },

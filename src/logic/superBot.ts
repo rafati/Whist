@@ -24,7 +24,7 @@ import {
   SEATS,
 } from './gameLogic.ts';
 import { calculateHCP, getStrongestSuit } from './botAi.ts';
-import { getActiveBotPolicy } from '../data/botPolicy.ts';
+import { getActiveBotPolicy, type BotPolicyData } from '../data/botPolicy.ts';
 
 // -------------------------------------------------------------
 // Card & Hand Utilities
@@ -1598,7 +1598,8 @@ export interface BotCardPlayDecision {
 export function getSuperBotCardPlayWithReason(
   gameState: GameState,
   seat: Seat,
-  trumpSuit: TrumpSuit
+  trumpSuit: TrumpSuit,
+  _policyOverride?: BotPolicyData
 ): BotCardPlayDecision {
   const hand = gameState.hands[seat];
   if (!hand || hand.length === 0) {
@@ -2289,9 +2290,10 @@ export function getSuperBotCardPlayWithReason(
 export function getSuperBotCardPlay(
   gameState: GameState,
   seat: Seat,
-  trumpSuit: TrumpSuit
+  trumpSuit: TrumpSuit,
+  policyOverride?: BotPolicyData
 ): Card {
-  return getSuperBotCardPlayWithReason(gameState, seat, trumpSuit).card;
+  return getSuperBotCardPlayWithReason(gameState, seat, trumpSuit, policyOverride).card;
 }
 
 // -------------------------------------------------------------
@@ -2935,7 +2937,11 @@ export interface BotBidDecision {
   reason: string;
 }
 
-export function getSuperBotBidWithReason(gameState: GameState, seat: Seat): BotBidDecision {
+export function getSuperBotBidWithReason(
+  gameState: GameState,
+  seat: Seat,
+  policyOverride?: BotPolicyData
+): BotBidDecision {
   const hand = gameState.hands[seat] || [];
   const hcp = calculateHCP(hand);
   const strongest = getStrongestSuit(hand);
@@ -2945,7 +2951,7 @@ export function getSuperBotBidWithReason(gameState: GameState, seat: Seat): BotB
   const myTeam = getTeam(seat);
   const oppTeam = myTeam === 'TeamA' ? 'TeamB' : 'TeamA';
   const partner = getPartner(seat);
-  const policy = getActiveBotPolicy();
+  const policy = policyOverride || getActiveBotPolicy();
   const myTurnIndex = gameState.auctionTurnsCount; // 0 = Turn 1, 1 = Turn 2, 2 = Turn 3, 3 = Turn 4 (Dealer)
 
   // 1. Symmetric Auction Convention Decoding (Partner + Highest Bidder / Opponents)
@@ -3767,8 +3773,12 @@ export function getSuperBotBidWithReason(gameState: GameState, seat: Seat): BotB
   return { bid: { seat, type: 'pass' }, reason: `Passed: expected value below threshold` };
 }
 
-export function getSuperBotBid(gameState: GameState, seat: Seat): Bid {
-  return getSuperBotBidWithReason(gameState, seat).bid;
+export function getSuperBotBid(
+  gameState: GameState,
+  seat: Seat,
+  policyOverride?: BotPolicyData
+): Bid {
+  return getSuperBotBidWithReason(gameState, seat, policyOverride).bid;
 }
 
 // -------------------------------------------------------------

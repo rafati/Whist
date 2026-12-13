@@ -12,6 +12,18 @@ import pg from 'pg';
 import fs from 'fs';
 import path from 'path';
 import { Card, ContractType, PlayedCard, Seat, ThrowableObjectType, TrickResult, TrumpSuit } from '../types.ts';
+import type { BotPolicyData } from '../data/botPolicy.ts';
+
+export interface BotPolicyHistoryEntry {
+  version: string;
+  status: 'active' | 'candidate' | 'archived' | string;
+  source: string;
+  summaryText: string;
+  changes: string[];
+  metrics: Record<string, any> | null;
+  createdAt: string;
+  promotedAt: string | null;
+}
 
 export interface PlayerSeatInfo {
   isBot: boolean;
@@ -37,6 +49,7 @@ export interface MatchReplayRecord {
   initialHands: Record<Seat, Card[]>;
   auctionHistory?: any[];
   tricksHistory: any[];
+  policyVersion?: string;
   timestamp: number;
 }
 
@@ -53,6 +66,7 @@ export interface BotFeedbackRecord {
   objectType: ThrowableObjectType;
   sentiment: 'bad_move' | 'good_move' | 'neutral'; // 'shoe' = bad_move, 'medal' = good_move, 'beer' = neutral
   botEngine: 'casual' | 'super' | string;
+  policyVersion?: string;
   actionType: 'play_card' | 'bid' | 'declare_trump' | 'unknown';
   actionDetails: {
     lastReasoning?: {
@@ -150,8 +164,25 @@ export async function initTelemetryDatabase(): Promise<boolean> {
 
         -- Safe column migrations if tables already exist
         ALTER TABLE match_replays ADD COLUMN IF NOT EXISTS players JSONB;
+        ALTER TABLE match_replays ADD COLUMN IF NOT EXISTS policy_version VARCHAR(32);
         ALTER TABLE bot_feedback ADD COLUMN IF NOT EXISTS from_is_bot BOOLEAN DEFAULT FALSE;
         ALTER TABLE bot_feedback ADD COLUMN IF NOT EXISTS from_player_name VARCHAR(64);
+        ALTER TABLE bot_feedback ADD COLUMN IF NOT EXISTS policy_version VARCHAR(32);
+
+        CREATE TABLE IF NOT EXISTS bot_policies (
+          version VARCHAR(32) PRIMARY KEY,
+          status VARCHAR(16) NOT NULL DEFAULT 'candidate',
+          policy_json JSONB NOT NULL,
+          metrics_json JSONB,
+          summary_text TEXT,
+          changes_json JSONB,
+          source VARCHAR(32) DEFAULT 'seed',
+          created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+          promoted_at TIMESTAMP
+        );
+        CREATE INDEX IF NOT EXISTS idx_bot_policies_status ON bot_policies(status);
+        CREATE INDEX IF NOT EXISTS idx_match_replays_timestamp ON match_replays(timestamp);
+        CREATE INDEX IF NOT EXISTS idx_bot_feedback_timestamp ON bot_feedback(timestamp);
       `);
 
       isInitialized = true;
@@ -188,8 +219,8 @@ export async function saveMatchReplay(replay: MatchReplayRecord): Promise<void> 
         `INSERT INTO match_replays (
           id, room_id, round_number, dealer, declarer, trump_suit, contract_level, contract_type,
           winning_team, tricks_won_team_a, tricks_won_team_b, match_score_team_a, match_score_team_b,
-          initial_hands, auction_history, tricks_history, players, timestamp
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
+          initial_hands, auction_history, tricks_history, players, policy_version, timestamp
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
         ON CONFLICT (id) DO NOTHING`,
         [
           replay.id,
@@ -209,6 +240,7 @@ export async function saveMatchReplay(replay: MatchReplayRecord): Promise<void> 
           JSON.stringify(replay.auctionHistory),
           JSON.stringify(replay.tricksHistory),
           JSON.stringify(replay.players || {}),
+          replay.policyVersion || null,
           replay.timestamp,
         ]
       );
@@ -236,8 +268,8 @@ export async function saveBotFeedback(feedback: BotFeedbackRecord): Promise<void
       await pool.query(
         `INSERT INTO bot_feedback (
           id, room_id, match_id, timestamp, from_seat, to_seat, from_is_bot, from_player_name, is_partner,
-          object_type, sentiment, bot_engine, action_type, action_details
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+          object_type, sentiment, bot_engine, policy_version, action_type, action_details
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
         ON CONFLICT (id) DO NOTHING`,
         [
           feedback.id,
@@ -252,6 +284,7 @@ export async function saveBotFeedback(feedback: BotFeedbackRecord): Promise<void
           feedback.objectType,
           feedback.sentiment,
           feedback.botEngine,
+          feedback.policyVersion || null,
           feedback.actionType,
           JSON.stringify(feedback.actionDetails),
         ]
@@ -453,4 +486,181 @@ export async function getMatchReplaysList(limit = 50): Promise<MatchReplayRecord
     }
   }
   return results;
+}
+
+/**
+ * Loads the currently active bot policy from PostgreSQL (if configured).
+ */
+export async function getActiveBotPolicyFromDb(): Promise<BotPolicyData | null> {
+  if (!pool) return null;
+  try {
+    const res = await pool.query(
+      `SELECT policy_json FROM bot_policies WHERE status = 'active' ORDER BY promoted_at DESC NULLS LAST, created_at DESC LIMIT 1`
+    );
+    if (res.rows.length === 0) return null;
+    const raw = res.rows[0].policy_json;
+    return typeof raw === 'string' ? JSON.parse(raw) : raw;
+  } catch (err) {
+    console.error('[TelemetryDB] Error loading active bot policy:', err);
+    return null;
+  }
+}
+
+/**
+ * Inserts or updates a bot policy record in PostgreSQL.
+ */
+export async function saveBotPolicyToDb(
+  policy: BotPolicyData,
+  options?: {
+    status?: 'active' | 'candidate' | 'archived';
+    metrics?: Record<string, any> | null;
+    summaryText?: string;
+    changes?: string[];
+    source?: string;
+  }
+): Promise<boolean> {
+  if (!pool) return false;
+  const status = options?.status || 'candidate';
+  const promotedAt = status === 'active' ? new Date().toISOString() : null;
+  try {
+    await pool.query(
+      `INSERT INTO bot_policies (
+        version, status, policy_json, metrics_json, summary_text, changes_json, source, promoted_at
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+      ON CONFLICT (version) DO UPDATE SET
+        status = EXCLUDED.status,
+        policy_json = EXCLUDED.policy_json,
+        metrics_json = COALESCE(EXCLUDED.metrics_json, bot_policies.metrics_json),
+        summary_text = COALESCE(EXCLUDED.summary_text, bot_policies.summary_text),
+        changes_json = COALESCE(EXCLUDED.changes_json, bot_policies.changes_json),
+        source = COALESCE(EXCLUDED.source, bot_policies.source),
+        promoted_at = COALESCE(EXCLUDED.promoted_at, bot_policies.promoted_at)`,
+      [
+        policy.version,
+        status,
+        JSON.stringify(policy),
+        options?.metrics ? JSON.stringify(options.metrics) : null,
+        options?.summaryText || policy.lastChangeSummary?.summary || null,
+        JSON.stringify(options?.changes || policy.lastChangeSummary?.changes || []),
+        options?.source || 'auto_optimizer',
+        promotedAt,
+      ]
+    );
+    return true;
+  } catch (err) {
+    console.error('[TelemetryDB] Error saving bot policy to DB:', err);
+    return false;
+  }
+}
+
+/**
+ * Atomically promotes a saved policy version to 'active' and archives the previous active policy.
+ */
+export async function promoteBotPolicyInDb(version: string): Promise<boolean> {
+  if (!pool) return false;
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query(
+      `UPDATE bot_policies SET status = 'archived' WHERE status = 'active' AND version <> $1`,
+      [version]
+    );
+    const res = await client.query(
+      `UPDATE bot_policies SET status = 'active', promoted_at = CURRENT_TIMESTAMP WHERE version = $1`,
+      [version]
+    );
+    await client.query('COMMIT');
+    return (res.rowCount || 0) > 0;
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    console.error('[TelemetryDB] Error promoting bot policy in DB:', err);
+    return false;
+  } finally {
+    client.release();
+  }
+}
+
+/**
+ * Lists recent bot policy versions with their human-readable summaries and benchmark metrics.
+ */
+export async function listBotPolicyHistoryFromDb(limit = 20): Promise<BotPolicyHistoryEntry[]> {
+  if (!pool) return [];
+  try {
+    const res = await pool.query(
+      `SELECT
+        version,
+        status,
+        source,
+        summary_text AS "summaryText",
+        changes_json AS "changes",
+        metrics_json AS "metrics",
+        created_at AS "createdAt",
+        promoted_at AS "promotedAt"
+      FROM bot_policies
+      ORDER BY COALESCE(promoted_at, created_at) DESC, created_at DESC
+      LIMIT $1`,
+      [limit]
+    );
+    return res.rows.map((r: any) => ({
+      version: r.version,
+      status: r.status,
+      source: r.source || 'seed',
+      summaryText: r.summaryText || 'Baseline SuperBot policy.',
+      changes: Array.isArray(r.changes)
+        ? r.changes
+        : typeof r.changes === 'string'
+        ? JSON.parse(r.changes)
+        : [],
+      metrics: typeof r.metrics === 'string' ? JSON.parse(r.metrics) : r.metrics || null,
+      createdAt: r.createdAt instanceof Date ? r.createdAt.toISOString() : String(r.createdAt || ''),
+      promotedAt: r.promotedAt
+        ? r.promotedAt instanceof Date
+          ? r.promotedAt.toISOString()
+          : String(r.promotedAt)
+        : null,
+    }));
+  } catch (err) {
+    console.error('[TelemetryDB] Error listing bot policy history:', err);
+    return [];
+  }
+}
+
+/**
+ * Prunes older telemetry rows to keep Neon PostgreSQL comfortably inside the 0.5 GB free tier.
+ */
+export async function pruneOldTelemetry(
+  maxRows = 5000,
+  maxAgeDays = 45
+): Promise<{ deletedReplays: number; deletedFeedback: number }> {
+  if (!pool) return { deletedReplays: 0, deletedFeedback: 0 };
+  const cutoffTs = Date.now() - maxAgeDays * 24 * 60 * 60 * 1000;
+  try {
+    const repRes = await pool.query(
+      `DELETE FROM match_replays
+       WHERE timestamp < $1
+          OR id IN (
+            SELECT id FROM match_replays
+            ORDER BY timestamp DESC
+            OFFSET $2
+          )`,
+      [cutoffTs, maxRows]
+    );
+    const fbRes = await pool.query(
+      `DELETE FROM bot_feedback
+       WHERE timestamp < $1
+          OR id IN (
+            SELECT id FROM bot_feedback
+            ORDER BY timestamp DESC
+            OFFSET $2
+          )`,
+      [cutoffTs, maxRows]
+    );
+    return {
+      deletedReplays: repRes.rowCount || 0,
+      deletedFeedback: fbRes.rowCount || 0,
+    };
+  } catch (err) {
+    console.error('[TelemetryDB] Error pruning old telemetry:', err);
+    return { deletedReplays: 0, deletedFeedback: 0 };
+  }
 }

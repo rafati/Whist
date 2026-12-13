@@ -48,6 +48,10 @@ import {
   getTelemetryStats,
   getBotFeedbackList,
   getMatchReplaysList,
+  getActiveBotPolicyFromDb,
+  saveBotPolicyToDb,
+  listBotPolicyHistoryFromDb,
+  getTelemetryPool,
   MatchReplayRecord,
   BotFeedbackRecord,
 } from './src/services/telemetryDb.ts';
@@ -66,8 +70,10 @@ import {
 import { runBatchSimulation } from './src/logic/simulator.ts';
 import {
   getActiveBotPolicy,
+  setActiveBotPolicy,
   trainPolicyFromSimulation,
   resetBotPolicy,
+  type BotPolicyData,
 } from './src/data/botPolicy.ts';
 import { RoomSummary } from './src/types.ts';
 import {
@@ -96,6 +102,60 @@ const matchmakingTimers = new Map<string, NodeJS.Timeout>();
 const misdealTimers = new Map<string, NodeJS.Timeout>();
 const disconnectTimers = new Map<string, NodeJS.Timeout>(); // key: `${roomId}:${seat}`
 const throwCooldowns = new Map<string, number>();
+const roomPolicies = new Map<string, BotPolicyData>(); // Per-room pinned SuperBot policy version
+
+const POLICY_POLL_INTERVAL_MS = 5 * 60 * 1000; // 5 minutes
+let policyPollTimer: NodeJS.Timeout | null = null;
+
+function getRoomPolicy(roomId: string): BotPolicyData {
+  let pinned = roomPolicies.get(roomId);
+  if (!pinned) {
+    pinned = getActiveBotPolicy();
+    roomPolicies.set(roomId, pinned);
+  }
+  return pinned;
+}
+
+async function hydrateAndWatchBotPolicy(): Promise<void> {
+  if (!getTelemetryPool()) return;
+
+  try {
+    const dbPolicy = await getActiveBotPolicyFromDb();
+    if (dbPolicy) {
+      setActiveBotPolicy(dbPolicy);
+      console.log(`🧠 [BotPolicy] Loaded active policy v${dbPolicy.version} from PostgreSQL.`);
+    } else {
+      const localPolicy = getActiveBotPolicy();
+      await saveBotPolicyToDb(localPolicy, {
+        status: 'active',
+        source: 'seed',
+        summaryText:
+          localPolicy.lastChangeSummary?.summary ||
+          `Initial baseline SuperBot policy v${localPolicy.version} seeded from learnedPolicy.json.`,
+        changes: localPolicy.lastChangeSummary?.changes || [],
+        metrics: localPolicy.lastChangeSummary?.benchmark || null,
+      });
+      console.log(`🌱 [BotPolicy] Seeded PostgreSQL bot_policies with v${localPolicy.version}.`);
+    }
+  } catch (err) {
+    console.warn('[BotPolicy] Failed to hydrate policy from PostgreSQL, keeping local policy:', err);
+  }
+
+  if (policyPollTimer) clearInterval(policyPollTimer);
+  policyPollTimer = setInterval(async () => {
+    try {
+      const latest = await getActiveBotPolicyFromDb();
+      const current = getActiveBotPolicy();
+      if (latest && latest.version !== current.version) {
+        setActiveBotPolicy(latest);
+        console.log(`🔄 [BotPolicy] Hot-reloaded SuperBot policy: v${current.version} -> v${latest.version}`);
+      }
+    } catch (err) {
+      console.warn('[BotPolicy] Background policy poll failed:', err);
+    }
+  }, POLICY_POLL_INTERVAL_MS);
+  policyPollTimer.unref();
+}
 
 export const BOT_REPLACE_DELAY_MS = 10000; // 10 seconds before replacing a disconnected human player with a bot
 export const DEFAULT_TURN_TIMEOUT_MS = ANIMATION_CONFIG.DEFAULT_TURN_TIMEOUT_MS; // 10 seconds default turn timeout
@@ -503,7 +563,7 @@ async function handleBotBid(roomId: string, seat: Seat, isHumanTimeoutAutoPlay =
   if (!bid) {
     const isSuper = room.botDifficulty !== 'casual'; // default to super bot
     if (isSuper) {
-      const decision = getSuperBotBidWithReason(room.gameState, seat);
+      const decision = getSuperBotBidWithReason(room.gameState, seat, getRoomPolicy(room.id));
       bid = decision.bid;
       botReason = decision.reason;
     } else {
@@ -620,7 +680,7 @@ async function handleBotPlayCard(roomId: string, seat: Seat, isHumanTimeoutAutoP
   if (!card) {
     const isSuper = room.botDifficulty !== 'casual';
     if (isSuper) {
-      const decision = getSuperBotCardPlayWithReason(room.gameState, seat, trump);
+      const decision = getSuperBotCardPlayWithReason(room.gameState, seat, trump, getRoomPolicy(room.id));
       card = decision.card;
       botReason = decision.reason;
     } else {
@@ -979,6 +1039,7 @@ function resolveRoundEnd(room: Room) {
     initialHands: recordedInitialHands,
     auctionHistory: state.bids || [],
     tricksHistory: state.tricksHistory || [],
+    policyVersion: getRoomPolicy(room.id).version,
     timestamp: Date.now(),
   };
 
@@ -1039,6 +1100,11 @@ function fillBotsAndStartRoom(room: Room, callerUser?: UserProfile) {
 
 // Execute a deal round with unwinnable hand (misdeal) detection and auto re-deal
 function executeDealRound(room: Room, dealerSeat: Seat, roundNumber?: number) {
+  // Pin the latest active bot policy at the start of a new match (round 1) so mid-match behavior never shifts
+  if (roundNumber === 1 || !roomPolicies.has(room.id)) {
+    roomPolicies.set(room.id, getActiveBotPolicy());
+  }
+
   // Clear any existing misdeal timer, bot timer, turn timer, or matchmaking timer for this room
   if (misdealTimers.has(room.id)) {
     clearTimeout(misdealTimers.get(room.id)!);
@@ -1577,6 +1643,7 @@ wss.on('connection', (ws) => {
             objectType: msg.objectType,
             sentiment,
             botEngine,
+            policyVersion: getRoomPolicy(room.id).version,
             actionType: (lastReason?.action as any) || 'play_card',
             actionDetails: {
               lastReasoning: lastReason,
@@ -2082,6 +2149,51 @@ app.get('/api/bot-brain', (req, res) => {
   res.json(getActiveBotPolicy());
 });
 
+// Bot Brain Policy Change History API (plain-English explanations & benchmark scores)
+app.get('/api/bot-brain/history', async (req, res) => {
+  try {
+    const limit = req.query.limit ? Math.min(50, Math.max(1, parseInt(req.query.limit as string, 10))) : 20;
+    const current = getActiveBotPolicy();
+    const dbHistory = await listBotPolicyHistoryFromDb(limit);
+    const hasDb = Boolean(getTelemetryPool());
+
+    if (dbHistory.length > 0) {
+      res.json({
+        success: true,
+        storageType: 'postgres',
+        activeVersion: current.version,
+        history: dbHistory,
+      });
+      return;
+    }
+
+    // Fallback when running locally without PostgreSQL
+    res.json({
+      success: true,
+      storageType: hasDb ? 'postgres' : 'local_file',
+      activeVersion: current.version,
+      history: [
+        {
+          version: current.version,
+          status: 'active',
+          source: current.lastChangeSummary ? 'auto_optimizer' : 'seed',
+          summaryText:
+            current.lastChangeSummary?.summary ||
+            `Active local policy v${current.version} (${current.totalSimulatedHands.toLocaleString()} hands trained).`,
+          changes: current.lastChangeSummary?.changes || [
+            'Baseline policy loaded from src/data/learnedPolicy.json.',
+          ],
+          metrics: current.lastChangeSummary?.benchmark || null,
+          createdAt: current.lastUpdated,
+          promotedAt: current.lastUpdated,
+        },
+      ],
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err?.message || 'Failed to load policy history' });
+  }
+});
+
 // Reset Bot Brain API
 app.post('/api/bot-brain/reset', (req, res) => {
   const resetPolicy = resetBotPolicy();
@@ -2249,6 +2361,7 @@ async function startServer() {
   await initTelemetryDatabase().catch((err) => {
     console.warn('[TelemetryDB] Failed to init DB, continuing with local fallback:', err);
   });
+  await hydrateAndWatchBotPolicy();
 
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({

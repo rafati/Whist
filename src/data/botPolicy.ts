@@ -45,6 +45,19 @@ export interface BlunderMetrics {
   deadTrumpLeadsTotal: number;
 }
 
+export interface PolicyChangeSummary {
+  previousVersion: string;
+  summary: string;
+  changes: string[];
+  benchmark?: {
+    duplicateWinRate: number;
+    netPointsDiff: number;
+    boardsEvaluated: number;
+    liveHandsAnalyzed: number;
+    casualWinRate?: number;
+  };
+}
+
 export interface BotPolicyData {
   version: string;
   lastUpdated: string;
@@ -55,6 +68,7 @@ export interface BotPolicyData {
   partnershipCoefficients: PartnershipCoefficients;
   tacticalParameters: TacticalParameters;
   blunderMetrics?: BlunderMetrics;
+  lastChangeSummary?: PolicyChangeSummary;
 }
 
 export const DEFAULT_BOT_POLICY: BotPolicyData = {
@@ -182,33 +196,167 @@ let currentPolicy: BotPolicyData = { ...DEFAULT_BOT_POLICY };
 const DATA_DIR = path.join(process.cwd(), 'src', 'data');
 const POLICY_FILE = path.join(DATA_DIR, 'learnedPolicy.json');
 
+export function normalizeBotPolicy(parsed: Partial<BotPolicyData> | null | undefined): BotPolicyData {
+  const src = parsed || {};
+  const mergedBiddingMatrix: Record<string, BiddingThreshold> = {};
+  for (const key of Object.keys(DEFAULT_BOT_POLICY.biddingMatrix)) {
+    mergedBiddingMatrix[key] = {
+      ...DEFAULT_BOT_POLICY.biddingMatrix[key],
+      ...(src.biddingMatrix?.[key] || {}),
+    };
+  }
+
+  return {
+    ...DEFAULT_BOT_POLICY,
+    ...src,
+    biddingMatrix: mergedBiddingMatrix,
+    openingBook: Array.isArray(src.openingBook) && src.openingBook.length > 0
+      ? src.openingBook.map((r) => ({ ...r }))
+      : DEFAULT_BOT_POLICY.openingBook.map((r) => ({ ...r })),
+    partnershipCoefficients: {
+      ...DEFAULT_BOT_POLICY.partnershipCoefficients,
+      ...(src.partnershipCoefficients || {}),
+    },
+    tacticalParameters: {
+      ...DEFAULT_BOT_POLICY.tacticalParameters,
+      ...(src.tacticalParameters || {}),
+    },
+    blunderMetrics: {
+      partnerOvertrumpsTotal: src.blunderMetrics?.partnerOvertrumpsTotal || 0,
+      deadTrumpLeadsTotal: src.blunderMetrics?.deadTrumpLeadsTotal || 0,
+    },
+    lastChangeSummary: src.lastChangeSummary ? {
+      ...src.lastChangeSummary,
+      changes: [...(src.lastChangeSummary.changes || [])],
+    } : undefined,
+  };
+}
+
+export function setActiveBotPolicy(policy: BotPolicyData): BotPolicyData {
+  currentPolicy = normalizeBotPolicy(policy);
+  return currentPolicy;
+}
+
 export function loadBotPolicy(): BotPolicyData {
   try {
     if (fs.existsSync(POLICY_FILE)) {
       const content = fs.readFileSync(POLICY_FILE, 'utf-8');
       const parsed = JSON.parse(content);
-      currentPolicy = {
-        ...DEFAULT_BOT_POLICY,
-        ...parsed,
-        partnershipCoefficients: {
-          ...DEFAULT_BOT_POLICY.partnershipCoefficients,
-          ...(parsed.partnershipCoefficients || {}),
-        },
-        tacticalParameters: {
-          ...DEFAULT_BOT_POLICY.tacticalParameters,
-          ...(parsed.tacticalParameters || {}),
-        },
-        blunderMetrics: {
-          partnerOvertrumpsTotal: parsed.blunderMetrics?.partnerOvertrumpsTotal || 0,
-          deadTrumpLeadsTotal: parsed.blunderMetrics?.deadTrumpLeadsTotal || 0,
-        },
-      };
+      currentPolicy = normalizeBotPolicy(parsed);
       return currentPolicy;
     }
   } catch (err) {
     console.warn('Could not read learnedPolicy.json, using defaults:', err);
   }
   return currentPolicy;
+}
+
+export function explainPolicyDiff(
+  prev: BotPolicyData,
+  next: BotPolicyData,
+  liveContext?: Record<string, { makeRate: number; count: number }>
+): string[] {
+  const changes: string[] = [];
+
+  const CONTRACT_LABELS: Record<string, string> = {
+    '1_Suit': '1-Suit',
+    '1_NT': '1-NT',
+    '2_Suit': '2-Suit',
+    '2_NT': '2-NT',
+    '3_Suit': '3-Suit',
+    '3_NT': '3-NT',
+  };
+
+  for (const key of Object.keys(DEFAULT_BOT_POLICY.biddingMatrix)) {
+    const p = prev.biddingMatrix?.[key];
+    const n = next.biddingMatrix?.[key];
+    if (!p || !n) continue;
+    const diff = Number((n.minHCP - p.minHCP).toFixed(2));
+    if (Math.abs(diff) >= 0.05) {
+      const label = CONTRACT_LABELS[key] || key;
+      const ctx = liveContext?.[key];
+      const ctxSuffix = ctx && ctx.count >= 3
+        ? ` (live ${label} make rate was ${(ctx.makeRate * 100).toFixed(0)}% across ${ctx.count} hands)`
+        : '';
+      if (diff > 0) {
+        changes.push(
+          `Raised ${label} minimum HCP from ${p.minHCP.toFixed(2)} to ${n.minHCP.toFixed(2)} (+${diff.toFixed(2)}) to bid more selectively${ctxSuffix}.`
+        );
+      } else {
+        changes.push(
+          `Lowered ${label} minimum HCP from ${p.minHCP.toFixed(2)} to ${n.minHCP.toFixed(2)} (${diff.toFixed(2)}) to capture more makeable contracts${ctxSuffix}.`
+        );
+      }
+    }
+  }
+
+  const COEFF_LABELS: Array<{
+    key: keyof PartnershipCoefficients;
+    label: string;
+    upReason: string;
+    downReason: string;
+  }> = [
+    {
+      key: 'fitBonus8Trumps',
+      label: '8-card trump fit bonus',
+      upReason: 'to value confirmed 8-card trump fits higher',
+      downReason: 'to avoid over-valuing marginal 8-card fits',
+    },
+    {
+      key: 'fitBonus9PlusTrumps',
+      label: '9+ card trump fit bonus',
+      upReason: 'to bid more aggressively with dominant trump length',
+      downReason: 'to temper overbidding on long trump fits',
+    },
+    {
+      key: 'voidBonus',
+      label: 'void distribution bonus',
+      upReason: 'to reward ruffing potential on void suits',
+      downReason: 'to curb overbidding on weak distributional hands',
+    },
+    {
+      key: 'singletonBonus',
+      label: 'singleton distribution bonus',
+      upReason: 'to reward singleton ruffing value',
+      downReason: 'to avoid over-counting singletons without enough honors',
+    },
+    {
+      key: 'doubletonBonus',
+      label: 'doubleton distribution bonus',
+      upReason: 'to credit shapely side-suit control',
+      downReason: 'to focus bidding power on high-card honors',
+    },
+    {
+      key: 'supportRaiseMinHCP',
+      label: 'partner support raise minimum HCP',
+      upReason: 'to require stronger hands before raising partner',
+      downReason: 'to support partner more readily with fit',
+    },
+  ];
+
+  for (const item of COEFF_LABELS) {
+    const pVal = prev.partnershipCoefficients?.[item.key];
+    const nVal = next.partnershipCoefficients?.[item.key];
+    if (typeof pVal !== 'number' || typeof nVal !== 'number') continue;
+    const diff = Number((nVal - pVal).toFixed(2));
+    if (Math.abs(diff) >= 0.05) {
+      if (diff > 0) {
+        changes.push(
+          `Increased ${item.label} from ${pVal.toFixed(2)} to ${nVal.toFixed(2)} (+${diff.toFixed(2)}) ${item.upReason}.`
+        );
+      } else {
+        changes.push(
+          `Decreased ${item.label} from ${pVal.toFixed(2)} to ${nVal.toFixed(2)} (${diff.toFixed(2)}) ${item.downReason}.`
+        );
+      }
+    }
+  }
+
+  if (changes.length === 0) {
+    changes.push('Refined empirical contract statistics with no major threshold shifts.');
+  }
+
+  return changes;
 }
 
 export function saveBotPolicy(policy: BotPolicyData): boolean {

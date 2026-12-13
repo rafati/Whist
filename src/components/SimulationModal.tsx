@@ -18,7 +18,25 @@ import {
   BookOpen,
   Sliders,
   RefreshCw,
+  History,
 } from 'lucide-react';
+
+interface PolicyHistoryItem {
+  version: string;
+  status: string;
+  source: string;
+  summaryText: string;
+  changes: string[];
+  metrics: {
+    duplicateWinRate?: number;
+    netPointsDiff?: number;
+    boardsEvaluated?: number;
+    liveHandsAnalyzed?: number;
+    casualWinRate?: number;
+  } | null;
+  createdAt: string;
+  promotedAt: string | null;
+}
 
 interface SimulationModalProps {
   isOpen: boolean;
@@ -33,7 +51,9 @@ export const SimulationModal: React.FC<SimulationModalProps> = ({ isOpen, onClos
   const [isRunning, setIsRunning] = useState<boolean>(false);
   const [result, setResult] = useState<SimulationResult | null>(null);
   const [policy, setPolicy] = useState<BotPolicyData | null>(null);
-  const [activeTab, setActiveTab] = useState<'arena' | 'brain' | 'opening_book'>('arena');
+  const [policyHistory, setPolicyHistory] = useState<PolicyHistoryItem[]>([]);
+  const [storageType, setStorageType] = useState<'postgres' | 'local_file'>('local_file');
+  const [activeTab, setActiveTab] = useState<'arena' | 'brain' | 'opening_book' | 'history'>('arena');
   const [isResetting, setIsResetting] = useState<boolean>(false);
   const [isAiOptimizing, setIsAiOptimizing] = useState<boolean>(false);
   const [aiDiagnosis, setAiDiagnosis] = useState<{ analysis: string; adjustments: string[] } | null>(null);
@@ -41,10 +61,11 @@ export const SimulationModal: React.FC<SimulationModalProps> = ({ isOpen, onClos
 
   const apiBase = (import.meta.env.VITE_API_URL as string) || '';
 
-  // Fetch active policy on open
+  // Fetch active policy & history on open
   useEffect(() => {
     if (isOpen) {
       fetchPolicy();
+      fetchPolicyHistory();
     }
   }, [isOpen]);
 
@@ -57,6 +78,23 @@ export const SimulationModal: React.FC<SimulationModalProps> = ({ isOpen, onClos
       }
     } catch (err) {
       console.warn('Failed to fetch bot policy:', err);
+    }
+  };
+
+  const fetchPolicyHistory = async () => {
+    try {
+      const res = await fetch(`${apiBase}/api/bot-brain/history?limit=20`);
+      if (res.ok) {
+        const data = await res.json();
+        if (data.success && Array.isArray(data.history)) {
+          setPolicyHistory(data.history);
+          if (data.storageType === 'postgres' || data.storageType === 'local_file') {
+            setStorageType(data.storageType);
+          }
+        }
+      }
+    } catch (err) {
+      console.warn('Failed to fetch bot policy history:', err);
     }
   };
 
@@ -215,6 +253,21 @@ export const SimulationModal: React.FC<SimulationModalProps> = ({ isOpen, onClos
             <BookOpen className="w-3.5 h-3.5" />
             <span>Opening Book</span>
           </button>
+
+          <button
+            onClick={() => {
+              setActiveTab('history');
+              fetchPolicyHistory();
+            }}
+            className={`pb-2 px-3 font-semibold transition-colors border-b-2 flex items-center gap-1.5 cursor-pointer ${
+              activeTab === 'history'
+                ? 'border-cyan-400 text-cyan-300'
+                : 'border-transparent text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <History className="w-3.5 h-3.5" />
+            <span>Policy History ({policyHistory.length})</span>
+          </button>
         </div>
 
         {/* Toast Alert Banner */}
@@ -235,8 +288,11 @@ export const SimulationModal: React.FC<SimulationModalProps> = ({ isOpen, onClos
                   <div className="flex items-center gap-2.5">
                     <Database className="w-4 h-4 text-cyan-400 shrink-0" />
                     <div>
-                      <span className="text-slate-300 font-medium">Persistent Brain File: </span>
-                      <strong className="text-white">src/data/learnedPolicy.json</strong>
+                      <span className="text-slate-300 font-medium">Active Policy: </span>
+                      <strong className="text-white font-mono">v{policy.version}</strong>
+                      <span className="text-slate-400 ml-1.5 text-[11px]">
+                        ({storageType === 'postgres' ? 'Neon PostgreSQL + Git' : 'src/data/learnedPolicy.json'})
+                      </span>
                       <span className="text-slate-400 block text-[11px]">
                         Accumulated: <strong className="text-cyan-300">{policy.totalSimulatedHands.toLocaleString()}</strong> hands •{' '}
                         <strong className="text-emerald-300">{policy.totalMatchesTrained}</strong> matches trained
@@ -622,6 +678,126 @@ export const SimulationModal: React.FC<SimulationModalProps> = ({ isOpen, onClos
                     </div>
                   ))}
                 </div>
+              </div>
+            </div>
+          )}
+
+          {activeTab === 'history' && (
+            <div className="space-y-3">
+              <div className="bg-slate-900/70 border border-slate-800 rounded-2xl p-4">
+                <div className="flex items-center justify-between mb-3">
+                  <div>
+                    <h3 className="text-xs font-bold text-cyan-300 uppercase tracking-wider flex items-center gap-1.5">
+                      <History className="w-4 h-4" />
+                      <span>Automated Policy Change Log</span>
+                    </h3>
+                    <p className="text-[11px] text-slate-400 mt-0.5">
+                      Every promoted SuperBot policy with duplicate-deal benchmark scores and plain-English explanations.
+                    </p>
+                  </div>
+                  <button
+                    onClick={fetchPolicyHistory}
+                    className="py-1 px-2.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg text-[11px] font-medium flex items-center gap-1 cursor-pointer transition-colors"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    <span>Refresh</span>
+                  </button>
+                </div>
+
+                {policyHistory.length === 0 ? (
+                  <div className="text-xs text-slate-400 py-6 text-center bg-slate-950/60 border border-slate-800 rounded-xl">
+                    No policy history entries recorded yet.
+                  </div>
+                ) : (
+                  <div className="space-y-2.5">
+                    {policyHistory.map((item) => {
+                      const isActive = item.status === 'active';
+                      const dateStr = item.promotedAt || item.createdAt;
+                      const formattedDate = dateStr
+                        ? new Date(dateStr).toLocaleString(undefined, {
+                            month: 'short',
+                            day: 'numeric',
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })
+                        : '—';
+
+                      return (
+                        <div
+                          key={item.version}
+                          className={`rounded-xl p-3.5 border text-xs ${
+                            isActive
+                              ? 'bg-emerald-950/20 border-emerald-700/50'
+                              : 'bg-slate-950 border-slate-800'
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                            <div className="flex items-center gap-2">
+                              <strong className="text-white font-mono text-xs">v{item.version}</strong>
+                              <span
+                                className={`text-[10px] px-2 py-0.5 rounded-full font-semibold uppercase tracking-wide ${
+                                  isActive
+                                    ? 'bg-emerald-900/70 text-emerald-300 border border-emerald-600/50'
+                                    : 'bg-slate-800 text-slate-400 border border-slate-700'
+                                }`}
+                              >
+                                {isActive ? 'Live' : item.status}
+                              </span>
+                              <span className="text-[10px] bg-slate-800/90 text-cyan-300 px-2 py-0.5 rounded-full">
+                                {item.source === 'auto_optimizer'
+                                  ? 'Auto Optimizer'
+                                  : item.source === 'seed'
+                                  ? 'Baseline Seed'
+                                  : item.source}
+                              </span>
+                            </div>
+                            <span className="text-[10px] text-slate-400 font-mono">{formattedDate}</span>
+                          </div>
+
+                          <p className="text-slate-200 text-[11px] font-medium leading-relaxed mb-2">
+                            {item.summaryText}
+                          </p>
+
+                          {item.metrics && (
+                            <div className="flex flex-wrap items-center gap-1.5 mb-2 text-[10px] font-mono">
+                              {typeof item.metrics.duplicateWinRate === 'number' && (
+                                <span className="bg-cyan-950/80 border border-cyan-800/60 text-cyan-300 px-2 py-0.5 rounded">
+                                  Dup Win: {item.metrics.duplicateWinRate.toFixed(1)}%
+                                </span>
+                              )}
+                              {typeof item.metrics.netPointsDiff === 'number' && (
+                                <span className="bg-emerald-950/80 border border-emerald-800/60 text-emerald-300 px-2 py-0.5 rounded">
+                                  Net Pts: {item.metrics.netPointsDiff >= 0 ? '+' : ''}
+                                  {item.metrics.netPointsDiff}
+                                </span>
+                              )}
+                              {typeof item.metrics.boardsEvaluated === 'number' && (
+                                <span className="bg-slate-900 border border-slate-700 text-slate-300 px-2 py-0.5 rounded">
+                                  Boards: {item.metrics.boardsEvaluated}
+                                </span>
+                              )}
+                              {typeof item.metrics.liveHandsAnalyzed === 'number' && (
+                                <span className="bg-slate-900 border border-slate-700 text-slate-300 px-2 py-0.5 rounded">
+                                  Live Hands: {item.metrics.liveHandsAnalyzed}
+                                </span>
+                              )}
+                            </div>
+                          )}
+
+                          {item.changes && item.changes.length > 0 && (
+                            <ul className="space-y-1 text-[11px] text-slate-300 list-disc list-inside bg-slate-900/60 rounded-lg p-2.5 border border-slate-800/80">
+                              {item.changes.map((line, idx) => (
+                                <li key={idx} className="leading-relaxed">
+                                  {line}
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             </div>
           )}
