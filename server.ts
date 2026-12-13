@@ -2279,6 +2279,75 @@ app.post('/api/bot-brain/trigger-optimize', async (req, res) => {
   }
 });
 
+// Live GitHub Actions Optimizer Job Status API (queued / in_progress / completed)
+app.get('/api/bot-brain/optimizer-status', async (_req, res) => {
+  try {
+    const token = process.env.GITHUB_TOKEN;
+    const repo = process.env.GITHUB_REPO || 'rafati/Whist';
+    const actionsUrl = `https://github.com/${repo}/actions/workflows/bot-optimizer.yml`;
+
+    if (!token) {
+      res.json({
+        success: true,
+        configured: false,
+        run: null,
+        actionsUrl,
+      });
+      return;
+    }
+
+    const ghRes = await fetch(
+      `https://api.github.com/repos/${repo}/actions/workflows/bot-optimizer.yml/runs?per_page=1`,
+      {
+        headers: {
+          Authorization: `Bearer ${token}`,
+          Accept: 'application/vnd.github+json',
+          'X-GitHub-Api-Version': '2022-11-28',
+          'User-Agent': 'Whist-400-Server',
+        },
+      }
+    );
+
+    if (!ghRes.ok) {
+      const errText = await ghRes.text().catch(() => '');
+      res.status(ghRes.status).json({
+        success: false,
+        configured: true,
+        error: `GitHub API returned ${ghRes.status}: ${errText || ghRes.statusText}`,
+        actionsUrl,
+      });
+      return;
+    }
+
+    const data: any = await ghRes.json();
+    const latest = Array.isArray(data?.workflow_runs) ? data.workflow_runs[0] : null;
+
+    res.json({
+      success: true,
+      configured: true,
+      actionsUrl,
+      run: latest
+        ? {
+            id: latest.id,
+            runNumber: latest.run_number,
+            status: latest.status, // 'queued' | 'in_progress' | 'completed'
+            conclusion: latest.conclusion, // 'success' | 'failure' | 'cancelled' | null
+            event: latest.event, // 'workflow_dispatch' | 'schedule'
+            createdAt: latest.created_at,
+            updatedAt: latest.updated_at,
+            htmlUrl: latest.html_url,
+          }
+        : null,
+    });
+  } catch (err: any) {
+    console.error('[BotPolicy] Failed to fetch GitHub Actions status:', err);
+    res.status(500).json({
+      success: false,
+      error: err?.message || 'Failed to check optimizer status',
+    });
+  }
+});
+
 // Reset Bot Brain API
 app.post('/api/bot-brain/reset', (req, res) => {
   const resetPolicy = resetBotPolicy();
