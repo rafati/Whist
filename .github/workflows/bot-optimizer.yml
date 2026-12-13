@@ -62,6 +62,6 @@ jobs:
             git commit -F .optimizer_commit_msg.txt
             rm -f .optimizer_commit_msg.txt
           else
-            git commit -m "chore(bot): promote updated SuperBot learnedPolicy.json"
+            git commit -m "chore(bot): promote updated SuperBot learnedPolicy.json [skip render]"
           fi
           git push

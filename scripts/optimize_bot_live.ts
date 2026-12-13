@@ -558,7 +558,13 @@ async function main() {
     if (gateDecision.promote) {
       const nextVersion = bumpPatchVersion(champion.version);
       const changes = explainPolicyDiff(champion, bestCandidate.policy, liveSummary.contractStats);
-      const summaryText = `Promoted v${nextVersion} over v${champion.version} (${bestCandidate.name}): won ${bestCandidate.evalRes.decisiveWinRate}% of duplicate boards (+${bestCandidate.evalRes.netPointsDiff} net pts, 0 blunders) across ${boards.length} boards (${liveBoardsCount} live + ${freshBoardsCount} fresh).`;
+      const candBlunders =
+        bestCandidate.evalRes.candidatePartnerOvertrumps + bestCandidate.evalRes.candidateDeadTrumpLeads;
+      const champBlunders =
+        bestCandidate.evalRes.championPartnerOvertrumps + bestCandidate.evalRes.championDeadTrumpLeads;
+      const blunderLabel =
+        candBlunders === 0 ? '0 blunders' : `blunders ${candBlunders} <= ${champBlunders}`;
+      const summaryText = `Promoted v${nextVersion} over v${champion.version} (${bestCandidate.name}): won ${bestCandidate.evalRes.decisiveWinRate}% of duplicate boards (+${bestCandidate.evalRes.netPointsDiff} net pts, ${blunderLabel}) across ${boards.length} boards (${liveBoardsCount} live + ${freshBoardsCount} fresh).`;
 
       const promotedPolicy: BotPolicyData = normalizeBotPolicy({
         ...bestCandidate.policy,
@@ -603,9 +609,10 @@ async function main() {
         saveBotPolicy(promotedPolicy);
         console.log(`💾 Saved v${promotedPolicy.version} to src/data/learnedPolicy.json.`);
 
-        // Write clean commit message for GitHub Actions
+        // Write clean commit message for GitHub Actions ([skip render] avoids restarting live Render games;
+        // Render hot-reloads the new policy from Neon within 5 minutes, while normal code pushes still redeploy)
         const commitMsgLines = [
-          `chore(bot): promote SuperBot policy v${promotedPolicy.version} (+${bestCandidate.evalRes.netPointsDiff} pts, ${bestCandidate.evalRes.decisiveWinRate}% dup win)`,
+          `chore(bot): promote SuperBot policy v${promotedPolicy.version} (+${bestCandidate.evalRes.netPointsDiff} pts, ${bestCandidate.evalRes.decisiveWinRate}% dup win) [skip render]`,
           '',
           summaryText,
           '',
