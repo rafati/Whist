@@ -25,6 +25,50 @@ export interface BotPolicyHistoryEntry {
   promotedAt: string | null;
 }
 
+export type DevFeedbackScope = 'trick' | 'bidding' | 'round' | 'game';
+export type DevFeedbackCategory =
+  | 'overbid'
+  | 'underbid'
+  | 'bad_lead'
+  | 'bad_trump'
+  | 'bad_discard'
+  | 'missed_finesse'
+  | 'great_play'
+  | 'other';
+
+export interface DevFeedbackNoteRecord {
+  id: string;
+  roomId: string;
+  roundNumber: number;
+  scope: DevFeedbackScope;
+  trickIndex?: number | null;
+  isCurrentTrick?: boolean;
+  selectedCardId?: string | null;
+  selectedBidIndex?: number | null;
+  targetSeat?: Seat | null;
+  category: DevFeedbackCategory;
+  noteText: string;
+  authorName?: string;
+  policyVersion?: string;
+  snapshot: {
+    dealer?: Seat;
+    declarer?: Seat | null;
+    trumpSuit?: TrumpSuit | null;
+    contractLevel?: number;
+    contractType?: ContractType;
+    initialHands?: Record<Seat, Card[]>;
+    auctionHistory?: any[];
+    tricksHistory?: any[];
+    currentTrick?: PlayedCard[];
+    matchScores?: { TeamA: number; TeamB: number };
+    teamTricksWon?: { TeamA: number; TeamB: number };
+  };
+  status: 'pending' | 'analyzed';
+  optimizerResponse?: string | null;
+  analyzedAt?: string | null;
+  timestamp: number;
+}
+
 export interface PlayerSeatInfo {
   isBot: boolean;
   name: string;
@@ -183,6 +227,30 @@ export async function initTelemetryDatabase(): Promise<boolean> {
         CREATE INDEX IF NOT EXISTS idx_bot_policies_status ON bot_policies(status);
         CREATE INDEX IF NOT EXISTS idx_match_replays_timestamp ON match_replays(timestamp);
         CREATE INDEX IF NOT EXISTS idx_bot_feedback_timestamp ON bot_feedback(timestamp);
+
+        CREATE TABLE IF NOT EXISTS dev_feedback_notes (
+          id VARCHAR(64) PRIMARY KEY,
+          room_id VARCHAR(64) NOT NULL,
+          round_number INT DEFAULT 1,
+          scope VARCHAR(16) NOT NULL,
+          trick_index INT,
+          is_current_trick BOOLEAN DEFAULT FALSE,
+          selected_card_id VARCHAR(16),
+          selected_bid_index INT,
+          target_seat VARCHAR(16),
+          category VARCHAR(32) NOT NULL,
+          note_text TEXT NOT NULL,
+          author_name VARCHAR(64),
+          policy_version VARCHAR(32),
+          snapshot_json JSONB NOT NULL,
+          status VARCHAR(16) NOT NULL DEFAULT 'pending',
+          optimizer_response TEXT,
+          analyzed_at TIMESTAMP,
+          timestamp BIGINT NOT NULL,
+          created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE INDEX IF NOT EXISTS idx_dev_feedback_status ON dev_feedback_notes(status);
+        CREATE INDEX IF NOT EXISTS idx_dev_feedback_timestamp ON dev_feedback_notes(timestamp);
       `);
 
       isInitialized = true;
@@ -663,4 +731,185 @@ export async function pruneOldTelemetry(
     console.error('[TelemetryDB] Error pruning old telemetry:', err);
     return { deletedReplays: 0, deletedFeedback: 0 };
   }
+}
+
+/**
+ * Saves a dev-mode written feedback note linked to a specific trick, bid, round, or game.
+ */
+export async function saveDevFeedbackNote(note: DevFeedbackNoteRecord): Promise<boolean> {
+  try {
+    if (pool) {
+      await pool.query(
+        `INSERT INTO dev_feedback_notes (
+          id, room_id, round_number, scope, trick_index, is_current_trick,
+          selected_card_id, selected_bid_index, target_seat, category, note_text,
+          author_name, policy_version, snapshot_json, status, optimizer_response, timestamp
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+        ON CONFLICT (id) DO NOTHING`,
+        [
+          note.id,
+          note.roomId,
+          note.roundNumber || 1,
+          note.scope,
+          note.trickIndex ?? null,
+          Boolean(note.isCurrentTrick),
+          note.selectedCardId || null,
+          note.selectedBidIndex ?? null,
+          note.targetSeat || null,
+          note.category,
+          note.noteText,
+          note.authorName || 'Dev',
+          note.policyVersion || null,
+          JSON.stringify(note.snapshot || {}),
+          note.status || 'pending',
+          note.optimizerResponse || null,
+          note.timestamp,
+        ]
+      );
+      return true;
+    }
+
+    const dataDir = path.resolve(process.cwd(), 'data');
+    if (!fs.existsSync(dataDir)) fs.mkdirSync(dataDir, { recursive: true });
+    fs.appendFileSync(
+      path.join(dataDir, 'telemetry_dev_notes.jsonl'),
+      JSON.stringify(note) + '\n',
+      'utf8'
+    );
+    return true;
+  } catch (err) {
+    console.error('[TelemetryDB] Error saving dev feedback note:', err);
+    return false;
+  }
+}
+
+/**
+ * Lists dev-mode written feedback notes (newest first).
+ */
+export async function listDevFeedbackNotes(options?: {
+  status?: 'pending' | 'analyzed';
+  limit?: number;
+}): Promise<DevFeedbackNoteRecord[]> {
+  const limit = options?.limit ?? 50;
+  if (pool) {
+    try {
+      const conditions: string[] = [];
+      const values: any[] = [];
+      let idx = 1;
+      if (options?.status) {
+        conditions.push(`status = $${idx++}`);
+        values.push(options.status);
+      }
+      const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+      values.push(limit);
+      const res = await pool.query(
+        `SELECT
+          id,
+          room_id AS "roomId",
+          round_number AS "roundNumber",
+          scope,
+          trick_index AS "trickIndex",
+          is_current_trick AS "isCurrentTrick",
+          selected_card_id AS "selectedCardId",
+          selected_bid_index AS "selectedBidIndex",
+          target_seat AS "targetSeat",
+          category,
+          note_text AS "noteText",
+          author_name AS "authorName",
+          policy_version AS "policyVersion",
+          snapshot_json AS "snapshot",
+          status,
+          optimizer_response AS "optimizerResponse",
+          analyzed_at AS "analyzedAt",
+          timestamp
+        FROM dev_feedback_notes
+        ${whereClause}
+        ORDER BY timestamp DESC
+        LIMIT $${idx}`,
+        values
+      );
+      return res.rows.map((r: any) => ({
+        ...r,
+        timestamp: Number(r.timestamp),
+        snapshot: typeof r.snapshot === 'string' ? JSON.parse(r.snapshot) : r.snapshot || {},
+        analyzedAt: r.analyzedAt
+          ? r.analyzedAt instanceof Date
+            ? r.analyzedAt.toISOString()
+            : String(r.analyzedAt)
+          : null,
+      }));
+    } catch (err) {
+      console.error('[TelemetryDB] Error listing dev feedback notes:', err);
+      return [];
+    }
+  }
+
+  // Local JSONL fallback
+  const filePath = path.resolve(process.cwd(), 'data', 'telemetry_dev_notes.jsonl');
+  if (!fs.existsSync(filePath)) return [];
+  const lines = fs.readFileSync(filePath, 'utf8').trim().split('\n').filter(Boolean);
+  const byId = new Map<string, DevFeedbackNoteRecord>();
+  for (const line of lines) {
+    try {
+      const parsed: DevFeedbackNoteRecord = JSON.parse(line);
+      byId.set(parsed.id, parsed);
+    } catch {
+      // ignore invalid lines
+    }
+  }
+  const all = Array.from(byId.values()).sort((a, b) => b.timestamp - a.timestamp);
+  return all
+    .filter((n) => (!options?.status ? true : n.status === options.status))
+    .slice(0, limit);
+}
+
+/**
+ * Marks dev feedback notes as analyzed and stores the optimizer / Gemini response text.
+ */
+export async function markDevFeedbackNotesAnalyzed(
+  updates: Array<{ id: string; optimizerResponse: string }>
+): Promise<number> {
+  if (updates.length === 0) return 0;
+  let updated = 0;
+
+  if (pool) {
+    try {
+      for (const u of updates) {
+        const res = await pool.query(
+          `UPDATE dev_feedback_notes
+           SET status = 'analyzed',
+               optimizer_response = $2,
+               analyzed_at = CURRENT_TIMESTAMP
+           WHERE id = $1`,
+          [u.id, u.optimizerResponse]
+        );
+        updated += res.rowCount || 0;
+      }
+      return updated;
+    } catch (err) {
+      console.error('[TelemetryDB] Error marking dev feedback notes analyzed:', err);
+      return updated;
+    }
+  }
+
+  // Local JSONL fallback
+  const filePath = path.resolve(process.cwd(), 'data', 'telemetry_dev_notes.jsonl');
+  if (!fs.existsSync(filePath)) return 0;
+  const existing = await listDevFeedbackNotes({ limit: 500 });
+  const updateMap = new Map(updates.map((u) => [u.id, u.optimizerResponse]));
+  const nowIso = new Date().toISOString();
+  const rewritten = existing.map((item) => {
+    if (updateMap.has(item.id)) {
+      updated++;
+      return {
+        ...item,
+        status: 'analyzed' as const,
+        optimizerResponse: updateMap.get(item.id)!,
+        analyzedAt: nowIso,
+      };
+    }
+    return item;
+  });
+  fs.writeFileSync(filePath, rewritten.map((r) => JSON.stringify(r)).join('\n') + '\n', 'utf8');
+  return updated;
 }

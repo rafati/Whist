@@ -3,18 +3,20 @@ import { GameState } from '../types.ts';
 import { getTeamName } from '../logic/gameLogic.ts';
 import { playSalpandFanfareSound } from '../lib/throwSounds.ts';
 import confetti from 'canvas-confetti';
-import { Trophy, RefreshCw, ArrowLeft, Crown, Flame, Sparkles } from 'lucide-react';
+import { Trophy, RefreshCw, ArrowLeft, Crown, Flame, Sparkles, MessageSquarePlus } from 'lucide-react';
 
 interface GameOverModalProps {
   gameState: GameState;
   onRestartMatch: () => void;
   onLeaveRoom?: () => void;
+  onOpenDevFeedback?: () => void;
 }
 
 export const GameOverModal: React.FC<GameOverModalProps> = ({
   gameState,
   onRestartMatch,
   onLeaveRoom,
+  onOpenDevFeedback,
 }) => {
   if (gameState.phase !== 'game_over') return null;
 
@@ -264,6 +266,18 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
             <div className="text-[10px] text-slate-400">Partnership 2</div>
           </div>
         </div>
+
+        {/* Dev Feedback Button (available before starting a new game) */}
+        {onOpenDevFeedback && (
+          <button
+            type="button"
+            onClick={onOpenDevFeedback}
+            className="w-full py-2 px-3 bg-cyan-950/90 hover:bg-cyan-900 border border-cyan-500/60 text-cyan-200 font-bold text-xs rounded-xl transition-all flex items-center justify-center gap-1.5 cursor-pointer"
+          >
+            <MessageSquarePlus className="w-4 h-4 text-cyan-300" />
+            <span>Give Dev Feedback on Last Round / Match</span>
+          </button>
+        )}
 
         {/* Action Buttons: Return to Lobby + Play New Match */}
         <div className="flex items-center gap-2.5 mt-1">

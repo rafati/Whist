@@ -29,11 +29,14 @@ import {
 } from '../src/data/botPolicy.ts';
 import {
   BotFeedbackRecord,
+  DevFeedbackNoteRecord,
   getActiveBotPolicyFromDb,
   getBotFeedbackList,
   getMatchReplaysList,
   getTelemetryPool,
   initTelemetryDatabase,
+  listDevFeedbackNotes,
+  markDevFeedbackNotesAnalyzed,
   MatchReplayRecord,
   promoteBotPolicyInDb,
   pruneOldTelemetry,
@@ -196,15 +199,55 @@ export function extractLiveBoardStates(replays: MatchReplayRecord[], maxBoards: 
 }
 
 /**
- * Builds a mixed evaluation board set: up to half from real live deals + remainder fresh deals.
+ * Extracts valid 4-seat board states from pending dev feedback notes so flagged deals
+ * are prioritized directly in the duplicate-deal evaluation set.
  */
-export function buildEvaluationBoards(replays: MatchReplayRecord[], totalBoards: number): {
+export function extractDevNoteBoardStates(
+  notes: DevFeedbackNoteRecord[],
+  maxBoards: number
+): GameState[] {
+  const boards: GameState[] = [];
+  for (const note of notes) {
+    if (boards.length >= maxBoards) break;
+    const hands = note.snapshot?.initialHands;
+    if (!hands) continue;
+    const validHands = SEATS.every(
+      (s: Seat) => Array.isArray(hands[s]) && hands[s].length === 13
+    );
+    if (!validHands) continue;
+
+    const dealer: Seat =
+      note.snapshot?.dealer && SEATS.includes(note.snapshot.dealer) ? note.snapshot.dealer : 'North';
+    const base = createInitialGameState(dealer);
+    const state = startDealRound(base, dealer);
+    state.hands = {
+      North: hands.North.map((c: Card) => ({ ...c })),
+      West: hands.West.map((c: Card) => ({ ...c })),
+      South: hands.South.map((c: Card) => ({ ...c })),
+      East: hands.East.map((c: Card) => ({ ...c })),
+    };
+    boards.push(state);
+  }
+  return boards;
+}
+
+/**
+ * Builds a mixed evaluation board set: flagged dev-note deals + live deals + fresh deals.
+ */
+export function buildEvaluationBoards(
+  replays: MatchReplayRecord[],
+  totalBoards: number,
+  devNotes: DevFeedbackNoteRecord[] = []
+): {
   boards: GameState[];
   liveBoardsCount: number;
+  devNoteBoardsCount: number;
 } {
-  const maxLive = Math.floor(totalBoards / 2);
-  const liveBoards = extractLiveBoardStates(replays, maxLive);
-  const boards: GameState[] = [...liveBoards];
+  const maxPriority = Math.floor(totalBoards / 2);
+  const devBoards = extractDevNoteBoardStates(devNotes, Math.min(15, maxPriority));
+  const remainingLiveSlots = Math.max(0, maxPriority - devBoards.length);
+  const liveBoards = extractLiveBoardStates(replays, remainingLiveSlots);
+  const boards: GameState[] = [...devBoards, ...liveBoards];
 
   while (boards.length < totalBoards) {
     const dealer = SEATS[boards.length % SEATS.length];
@@ -213,7 +256,173 @@ export function buildEvaluationBoards(replays: MatchReplayRecord[], totalBoards:
     boards.push(base);
   }
 
-  return { boards, liveBoardsCount: liveBoards.length };
+  return {
+    boards,
+    liveBoardsCount: liveBoards.length,
+    devNoteBoardsCount: devBoards.length,
+  };
+}
+
+/**
+ * Applies bounded non-AI tag adjustments when pending dev notes flag overbidding or underbidding.
+ */
+export function buildDevTagCandidate(
+  champion: BotPolicyData,
+  devNotes: DevFeedbackNoteRecord[]
+): BotPolicyData | null {
+  let overbids = 0;
+  let underbids = 0;
+  for (const n of devNotes) {
+    if (n.category === 'overbid') overbids++;
+    if (n.category === 'underbid') underbids++;
+  }
+  if (overbids === 0 && underbids === 0) return null;
+
+  const candidate = clonePolicy(champion);
+  const delta = overbids >= underbids ? 0.25 : -0.2;
+  for (const key of Object.keys(candidate.biddingMatrix)) {
+    const bound = BIDDING_HCP_BOUNDS[key];
+    if (!bound) continue;
+    candidate.biddingMatrix[key].minHCP = clamp(
+      candidate.biddingMatrix[key].minHCP + delta,
+      bound.min,
+      bound.max
+    );
+  }
+  return candidate;
+}
+
+/**
+ * Hybrid Gemini AI candidate synthesizer: reads written human dev notes + hand transcripts
+ * and proposes bounded policy adjustments + per-note tactical diagnoses.
+ * Always clamped within safe bounds and validated through the duplicate-deal gate.
+ */
+export async function synthesizeGeminiCandidateFromNotes(
+  champion: BotPolicyData,
+  devNotes: DevFeedbackNoteRecord[]
+): Promise<{
+  candidate: BotPolicyData | null;
+  noteResponses: Map<string, string>;
+  overallSummary: string | null;
+}> {
+  const noteResponses = new Map<string, string>();
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey || devNotes.length === 0) {
+    return { candidate: null, noteResponses, overallSummary: null };
+  }
+
+  try {
+    const { GoogleGenAI } = await import('@google/genai');
+    const ai = new GoogleGenAI({ apiKey });
+    const model = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
+
+    const compactNotes = devNotes.slice(0, 15).map((n) => ({
+      id: n.id,
+      roundNumber: n.roundNumber,
+      scope: n.scope,
+      category: n.category,
+      targetSeat: n.targetSeat,
+      trickNumber: n.isCurrentTrick ? 'live' : n.trickIndex != null ? n.trickIndex + 1 : null,
+      selectedCardId: n.selectedCardId,
+      selectedBidIndex: n.selectedBidIndex != null ? n.selectedBidIndex + 1 : null,
+      noteText: n.noteText,
+      contract: n.snapshot?.contractLevel
+        ? `${n.snapshot.contractLevel} ${n.snapshot.contractType} (Trump: ${n.snapshot.trumpSuit}, Declarer: ${n.snapshot.declarer})`
+        : 'Bidding',
+      auction: (n.snapshot?.auctionHistory || []).map(
+        (b: any) => `${b.seat}:${b.type === 'pass' ? 'Pass' : `${b.level}${b.contractType}`}`
+      ),
+      tricksCount: (n.snapshot?.tricksHistory || []).length,
+    }));
+
+    const prompt = `You are a Tarneeb / Whist 400 AI Strategy Engineer.
+A human developer left written feedback notes on recent live games played by SuperBot.
+
+Current Champion Policy (active tunable parameters):
+${JSON.stringify(
+  {
+    biddingMatrix: Object.fromEntries(
+      Object.entries(champion.biddingMatrix).map(([k, v]) => [k, { minHCP: v.minHCP, minSuitLength: v.minSuitLength }])
+    ),
+    partnershipCoefficients: champion.partnershipCoefficients,
+  },
+  null,
+  2
+)}
+
+Human Dev Feedback Notes:
+${JSON.stringify(compactNotes, null, 2)}
+
+Task:
+1. Analyze each note and write a concise 1-2 sentence response explaining whether it can be addressed by tuning bidding/partnership weights or if it requires a code-level rule change in superBot.ts.
+2. Propose small, conservative adjustments to biddingMatrix minHCP and/or partnershipCoefficients if warranted by the notes.
+
+Return ONLY valid JSON (no markdown fences):
+{
+  "overallSummary": "1-2 sentence summary of what you learned from the dev notes",
+  "biddingMinHcpUpdates": { "1_Suit": number, "1_NT": number, "2_Suit": number, "2_NT": number, "3_Suit": number, "3_NT": number },
+  "partnershipCoefficientsUpdates": { "fitBonus8Trumps": number, "fitBonus9PlusTrumps": number, "voidBonus": number, "singletonBonus": number, "doubletonBonus": number, "supportRaiseMinHCP": number },
+  "noteResponses": [
+    { "id": "exact note id", "response": "1-2 sentence plain-English reply to the developer" }
+  ]
+}`;
+
+    const aiRes = await ai.models.generateContent({
+      model,
+      contents: prompt,
+    });
+
+    let raw = (aiRes.text || '').trim();
+    raw = raw.replace(/^```json\s*/i, '').replace(/^```\s*/i, '').replace(/```$/i, '').trim();
+    const parsed = JSON.parse(raw);
+
+    const candidate = clonePolicy(champion);
+    let changed = false;
+
+    if (parsed.biddingMinHcpUpdates && typeof parsed.biddingMinHcpUpdates === 'object') {
+      for (const [key, val] of Object.entries(parsed.biddingMinHcpUpdates)) {
+        const bound = BIDDING_HCP_BOUNDS[key];
+        if (bound && typeof val === 'number' && Number.isFinite(val) && candidate.biddingMatrix[key]) {
+          const clamped = clamp(val, bound.min, bound.max);
+          if (clamped !== candidate.biddingMatrix[key].minHCP) {
+            candidate.biddingMatrix[key].minHCP = clamped;
+            changed = true;
+          }
+        }
+      }
+    }
+
+    if (parsed.partnershipCoefficientsUpdates && typeof parsed.partnershipCoefficientsUpdates === 'object') {
+      for (const [key, val] of Object.entries(parsed.partnershipCoefficientsUpdates)) {
+        const k = key as keyof BotPolicyData['partnershipCoefficients'];
+        const bound = COEFF_BOUNDS[k];
+        if (bound && typeof val === 'number' && Number.isFinite(val)) {
+          const clamped = clamp(val, bound.min, bound.max);
+          if (clamped !== candidate.partnershipCoefficients[k]) {
+            candidate.partnershipCoefficients[k] = clamped;
+            changed = true;
+          }
+        }
+      }
+    }
+
+    if (Array.isArray(parsed.noteResponses)) {
+      for (const item of parsed.noteResponses) {
+        if (item?.id && typeof item.response === 'string') {
+          noteResponses.set(item.id, item.response.trim());
+        }
+      }
+    }
+
+    return {
+      candidate: changed ? candidate : null,
+      noteResponses,
+      overallSummary: typeof parsed.overallSummary === 'string' ? parsed.overallSummary.trim() : null,
+    };
+  } catch (err) {
+    console.warn('⚠️ [Gemini Hybrid] Could not synthesize candidate from dev notes, continuing in non-AI mode:', err);
+    return { candidate: null, noteResponses, overallSummary: null };
+  }
 }
 
 /**
@@ -512,21 +721,40 @@ async function main() {
   setActiveBotPolicy(champion);
   console.log(`🏆 Current Champion: v${champion.version} (source: ${dbChampion ? 'Neon PostgreSQL' : 'local learnedPolicy.json'})`);
 
-  // Fetch recent live replays & feedback
+  // Fetch recent live replays, throwable feedback & pending dev written notes
   const replays = await getMatchReplaysList(500);
   const feedback = await getBotFeedbackList({ limit: 500 });
+  const pendingDevNotes = await listDevFeedbackNotes({ status: 'pending', limit: 30 });
   const liveSummary = analyzeLiveReplays(replays, feedback);
   console.log(
-    `📊 Live Telemetry: ${liveSummary.validReplaysCount} completed hands analyzed, ${feedback.length} feedback events (${liveSummary.partnerShoes} partner shoes, ${liveSummary.partnerMedals} partner medals).`
+    `📊 Live Telemetry: ${liveSummary.validReplaysCount} completed hands analyzed, ${feedback.length} feedback events (${liveSummary.partnerShoes} partner shoes, ${liveSummary.partnerMedals} partner medals), ${pendingDevNotes.length} pending dev note(s).`
   );
 
-  // Build mixed duplicate evaluation board set
-  const { boards, liveBoardsCount } = buildEvaluationBoards(replays, totalBoards);
-  const freshBoardsCount = boards.length - liveBoardsCount;
-  console.log(`🃏 Evaluation Set: ${boards.length} duplicate boards (${liveBoardsCount} live + ${freshBoardsCount} fresh random).\n`);
+  // Build mixed duplicate evaluation board set (flagged dev-note deals + live deals + fresh deals)
+  const { boards, liveBoardsCount, devNoteBoardsCount } = buildEvaluationBoards(
+    replays,
+    totalBoards,
+    pendingDevNotes
+  );
+  const freshBoardsCount = boards.length - liveBoardsCount - devNoteBoardsCount;
+  console.log(
+    `🃏 Evaluation Set: ${boards.length} duplicate boards (${devNoteBoardsCount} dev-flagged + ${liveBoardsCount} live + ${freshBoardsCount} fresh random).\n`
+  );
 
-  // Generate and benchmark candidates
+  // Generate non-AI candidates + optional dev-tag & Hybrid Gemini candidates
   const candidates = buildCandidatePolicies(champion, liveSummary.contractStats);
+  const devTagCand = buildDevTagCandidate(champion, pendingDevNotes);
+  if (devTagCand) {
+    candidates.unshift({ name: 'dev_feedback_tag_adjustment', policy: devTagCand });
+  }
+
+  const geminiSynthesis = await synthesizeGeminiCandidateFromNotes(champion, pendingDevNotes);
+  if (geminiSynthesis.candidate) {
+    console.log(`✨ [Gemini Hybrid] Proposed candidate from ${pendingDevNotes.length} dev note(s): ${geminiSynthesis.overallSummary || 'parameter refinement'}`);
+    candidates.unshift({ name: 'gemini_dev_feedback_candidate', policy: geminiSynthesis.candidate });
+  } else if (pendingDevNotes.length > 0 && !process.env.GEMINI_API_KEY) {
+    console.log(`ℹ️  [Gemini Hybrid] ${pendingDevNotes.length} pending dev note(s) found; GEMINI_API_KEY not set, running non-AI candidates + flagged-deal benchmarking.`);
+  }
   let bestCandidate: { name: string; policy: BotPolicyData; evalRes: DuplicateEvalResult } | null = null;
 
   for (const cand of candidates) {
@@ -630,6 +858,24 @@ async function main() {
 
   if (!promoted) {
     console.log('\n✅ Champion remains unbeaten. No policy changes applied.');
+  }
+
+  // Mark pending dev notes as analyzed and store optimizer/Gemini responses
+  if (!dryRun && pendingDevNotes.length > 0) {
+    const outcomeNote = promoted
+      ? `Promoted new policy via ${bestCandidate?.name}.`
+      : `Champion v${champion.version} remained unbeaten across ${boards.length} duplicate boards.`;
+    const noteUpdates = pendingDevNotes.map((n) => {
+      const aiReply = geminiSynthesis.noteResponses.get(n.id);
+      const responseText = aiReply
+        ? `${aiReply} (${outcomeNote})`
+        : `Reviewed in ${boards.length}-board duplicate benchmark (${devNoteBoardsCount} flagged deals included). ${outcomeNote}${
+            process.env.GEMINI_API_KEY ? '' : ' Add GEMINI_API_KEY to GitHub Secrets for AI text analysis.'
+          }`;
+      return { id: n.id, optimizerResponse: responseText };
+    });
+    const marked = await markDevFeedbackNotesAnalyzed(noteUpdates);
+    console.log(`📝 Marked ${marked} dev feedback note(s) as analyzed.`);
   }
 
   if (!dryRun && !skipPrune && connectedToDb) {

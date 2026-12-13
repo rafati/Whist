@@ -19,12 +19,23 @@ import {
 import { createInitialGameState, startDealRound } from '../src/logic/gameLogic.ts';
 import { getSuperBotBidWithReason } from '../src/logic/superBot.ts';
 import {
+  DevFeedbackNoteRecord,
+  listDevFeedbackNotes,
+  markDevFeedbackNotesAnalyzed,
+  saveDevFeedbackNote,
+} from '../src/services/telemetryDb.ts';
+import {
   buildCandidatePolicies,
+  buildDevTagCandidate,
+  buildEvaluationBoards,
   evaluateCandidateVsChampion,
+  extractDevNoteBoardStates,
   shouldPromoteCandidate,
 } from './optimize_bot_live.ts';
+import fs from 'fs';
+import path from 'path';
 
-function runTests() {
+async function runTests() {
   console.log('\n🧪 Running Live Bot Policy Pipeline Tests...\n');
 
   // 1. In-memory policy normalization & hot-reload
@@ -134,9 +145,76 @@ function runTests() {
   assert.strictEqual(shouldPromoteCandidate(negPtsEval, 68.0).promote, false, 'Candidate with negative net points must be rejected');
 
   assert.strictEqual(shouldPromoteCandidate(goodEval, 48.0).promote, false, 'Candidate failing CasualBot sanity gate must be rejected');
-  console.log('  ✅ Test 5 passed: promotion gate approves strong policies and blocks regressions\n');
+  console.log('  ✅ Test 5 passed: promotion gate approves strong policies and blocks regressions');
+
+  // 6. Dev feedback notes -> board extraction, tag candidate & local persistence round-trip
+  const sampleDeal = startDealRound(createInitialGameState('North'), 'North');
+  const testNoteId = `devnote_unit_test_${Date.now()}`;
+  const sampleNote: DevFeedbackNoteRecord = {
+    id: testNoteId,
+    roomId: 'unit-test-room',
+    roundNumber: 2,
+    scope: 'bidding',
+    selectedBidIndex: 1,
+    targetSeat: 'North',
+    category: 'overbid',
+    noteText: 'North overbid 2 Suit with weak trumps',
+    authorName: 'TestDev',
+    policyVersion: prev.version,
+    snapshot: {
+      dealer: 'North',
+      initialHands: sampleDeal.hands,
+      auctionHistory: [],
+      tricksHistory: [],
+    },
+    status: 'pending',
+    optimizerResponse: null,
+    timestamp: Date.now(),
+  };
+
+  const extracted = extractDevNoteBoardStates([sampleNote], 5);
+  assert.strictEqual(extracted.length, 1, 'Should extract 1 valid 4-seat board from dev note');
+
+  const evalSet = buildEvaluationBoards([], 8, [sampleNote]);
+  assert.strictEqual(evalSet.boards.length, 8);
+  assert.strictEqual(evalSet.devNoteBoardsCount, 1, 'Should prioritize dev-flagged deal in evaluation set');
+
+  const tagCand = buildDevTagCandidate(prev, [sampleNote]);
+  assert.ok(tagCand !== null, 'Overbid dev note should generate a bounded tag candidate');
+  assert.ok(
+    tagCand!.biddingMatrix['2_Suit'].minHCP > prev.biddingMatrix['2_Suit'].minHCP,
+    'Overbid dev note should tighten minHCP'
+  );
+
+  // Test local persistence round-trip and clean up the temporary test entry afterward
+  const notesFile = path.resolve(process.cwd(), 'data', 'telemetry_dev_notes.jsonl');
+  const existedBefore = fs.existsSync(notesFile);
+  const priorContent = existedBefore ? fs.readFileSync(notesFile, 'utf8') : null;
+  try {
+    const saved = await saveDevFeedbackNote(sampleNote);
+    assert.strictEqual(saved, true, 'saveDevFeedbackNote should succeed');
+    const pendingList = await listDevFeedbackNotes({ status: 'pending', limit: 20 });
+    assert.ok(pendingList.some((n) => n.id === testNoteId), 'Saved note should appear in pending list');
+    const marked = await markDevFeedbackNotesAnalyzed([
+      { id: testNoteId, optimizerResponse: 'Tightened 2-Suit threshold and tested on duplicate deals.' },
+    ]);
+    assert.strictEqual(marked, 1, 'markDevFeedbackNotesAnalyzed should update 1 note');
+    const analyzedList = await listDevFeedbackNotes({ status: 'analyzed', limit: 20 });
+    const found = analyzedList.find((n) => n.id === testNoteId);
+    assert.ok(found && found.optimizerResponse?.includes('Tightened 2-Suit'), 'Analyzed note should persist optimizer response');
+  } finally {
+    if (existedBefore && priorContent !== null) {
+      fs.writeFileSync(notesFile, priorContent, 'utf8');
+    } else if (fs.existsSync(notesFile)) {
+      fs.unlinkSync(notesFile);
+    }
+  }
+  console.log('  ✅ Test 6 passed: dev feedback note extraction, tag adjustment & persistence round-trip\n');
 
   console.log('🎉 All Live Bot Policy Pipeline tests passed!\n');
 }
 
-runTests();
+runTests().catch((err) => {
+  console.error('❌ Pipeline tests failed:', err);
+  process.exit(1);
+});

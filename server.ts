@@ -52,8 +52,11 @@ import {
   saveBotPolicyToDb,
   listBotPolicyHistoryFromDb,
   getTelemetryPool,
+  saveDevFeedbackNote,
+  listDevFeedbackNotes,
   MatchReplayRecord,
   BotFeedbackRecord,
+  DevFeedbackNoteRecord,
 } from './src/services/telemetryDb.ts';
 import {
   ANIMATION_CONFIG,
@@ -2507,6 +2510,96 @@ app.get('/api/telemetry/replays', async (req, res) => {
     res.json({ success: true, count: list.length, replays: list });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// Save dev-mode written feedback note (enriched with server-authoritative 4-seat initialHands)
+app.post('/api/telemetry/dev-feedback', async (req, res) => {
+  try {
+    const body = req.body || {};
+    const noteText = typeof body.noteText === 'string' ? body.noteText.trim() : '';
+    if (!noteText) {
+      res.status(400).json({ success: false, error: 'Feedback note text is required.' });
+      return;
+    }
+
+    const roomId = typeof body.roomId === 'string' && body.roomId ? body.roomId : 'unknown';
+    const room = rooms.get(roomId);
+    const serverState = room?.gameState;
+
+    const allowedScopes = new Set(['trick', 'bidding', 'round', 'game']);
+    const scope = allowedScopes.has(body.scope) ? body.scope : 'round';
+
+    const allowedCategories = new Set([
+      'overbid',
+      'underbid',
+      'bad_lead',
+      'bad_trump',
+      'bad_discard',
+      'missed_finesse',
+      'great_play',
+      'other',
+    ]);
+    const category = allowedCategories.has(body.category) ? body.category : 'other';
+
+    // Prefer authoritative server initialHands (all 4 seats) so mid-round live notes still capture every hand
+    const initialHands = serverState?.initialHands || body.snapshot?.initialHands || undefined;
+    const snapshot = {
+      dealer: serverState?.dealer || body.snapshot?.dealer,
+      declarer: serverState?.declarer ?? body.snapshot?.declarer ?? null,
+      trumpSuit: serverState?.trumpSuit ?? body.snapshot?.trumpSuit ?? null,
+      contractLevel: serverState?.winningBid?.level ?? body.snapshot?.contractLevel,
+      contractType: serverState?.winningBid?.contractType ?? body.snapshot?.contractType,
+      initialHands,
+      auctionHistory: serverState?.bids || body.snapshot?.auctionHistory || [],
+      tricksHistory: serverState?.tricksHistory || body.snapshot?.tricksHistory || [],
+      currentTrick: serverState?.currentTrick || body.snapshot?.currentTrick || [],
+      matchScores: serverState?.matchScores || body.snapshot?.matchScores,
+      teamTricksWon: serverState?.teamTricksWon || body.snapshot?.teamTricksWon,
+    };
+
+    const noteRecord: DevFeedbackNoteRecord = {
+      id: `devnote_${roomId}_r${Number(body.roundNumber) || serverState?.roundNumber || 1}_${Date.now()}`,
+      roomId,
+      roundNumber: Number(body.roundNumber) || serverState?.roundNumber || 1,
+      scope,
+      trickIndex: typeof body.trickIndex === 'number' ? body.trickIndex : null,
+      isCurrentTrick: Boolean(body.isCurrentTrick),
+      selectedCardId: typeof body.selectedCardId === 'string' ? body.selectedCardId : null,
+      selectedBidIndex: typeof body.selectedBidIndex === 'number' ? body.selectedBidIndex : null,
+      targetSeat: body.targetSeat || null,
+      category,
+      noteText: noteText.slice(0, 2000),
+      authorName: typeof body.authorName === 'string' ? body.authorName.slice(0, 64) : 'Dev',
+      policyVersion: getRoomPolicy(roomId).version,
+      snapshot,
+      status: 'pending',
+      optimizerResponse: null,
+      timestamp: Date.now(),
+    };
+
+    const ok = await saveDevFeedbackNote(noteRecord);
+    if (!ok) {
+      res.status(500).json({ success: false, error: 'Failed to save dev feedback note.' });
+      return;
+    }
+
+    res.json({ success: true, note: noteRecord });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err?.message || 'Failed to save dev feedback note.' });
+  }
+});
+
+// List dev-mode written feedback notes
+app.get('/api/telemetry/dev-feedback', async (req, res) => {
+  try {
+    const statusParam = req.query.status as string | undefined;
+    const status = statusParam === 'pending' || statusParam === 'analyzed' ? statusParam : undefined;
+    const limit = req.query.limit ? Math.min(100, Math.max(1, parseInt(req.query.limit as string, 10))) : 50;
+    const notes = await listDevFeedbackNotes({ status, limit });
+    res.json({ success: true, count: notes.length, notes });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err?.message || 'Failed to list dev feedback notes.' });
   }
 });
 

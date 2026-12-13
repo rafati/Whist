@@ -34,6 +34,8 @@ import { SalpandCelebrationModal } from './SalpandCelebrationModal.tsx';
 import { MisdealModal } from './MisdealModal.tsx';
 import { ScoreBoard } from './ScoreBoard.tsx';
 import { SimulationModal } from './SimulationModal.tsx';
+import { DevFeedbackModal } from './DevFeedbackModal.tsx';
+import type { DevFeedbackScope } from '../services/telemetryDb.ts';
 import { VoiceChatBar } from './VoiceChatBar.tsx';
 import { ThrowableDock } from './ThrowableDock.tsx';
 import { ThrowableOverlay } from './ThrowableOverlay.tsx';
@@ -372,6 +374,8 @@ export const VirtualTable: React.FC<VirtualTableProps> = ({ room, onLeaveRoom })
   const [showScoreModal, setShowScoreModal] = useState(false);
   const [showRoomSettingsModal, setShowRoomSettingsModal] = useState(false);
   const [showSimModal, setShowSimModal] = useState(false);
+  const [showDevFeedbackModal, setShowDevFeedbackModal] = useState(false);
+  const [devFeedbackScope, setDevFeedbackScope] = useState<DevFeedbackScope | undefined>(undefined);
   const [previewSalpand, setPreviewSalpand] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [showTableMenu, setShowTableMenu] = useState(false);
@@ -1674,16 +1678,29 @@ export const VirtualTable: React.FC<VirtualTableProps> = ({ room, onLeaveRoom })
                 </button>
 
                 {isDevMode && (
-                  <button
-                    onClick={() => {
-                      setShowTableMenu(false);
-                      setShowSimModal(true);
-                    }}
-                    className="w-full px-3 py-2 text-left text-cyan-300 hover:bg-slate-900 flex items-center gap-2 cursor-pointer"
-                  >
-                    <Cpu className="w-3.5 h-3.5 text-cyan-400" />
-                    <span>Dev AI Simulation Lab</span>
-                  </button>
+                  <>
+                    <button
+                      onClick={() => {
+                        setShowTableMenu(false);
+                        setDevFeedbackScope(undefined);
+                        setShowDevFeedbackModal(true);
+                      }}
+                      className="w-full px-3 py-2 text-left text-emerald-300 hover:bg-slate-900 flex items-center gap-2 cursor-pointer"
+                    >
+                      <Cpu className="w-3.5 h-3.5 text-emerald-400" />
+                      <span>Dev Bot Feedback Note</span>
+                    </button>
+                    <button
+                      onClick={() => {
+                        setShowTableMenu(false);
+                        setShowSimModal(true);
+                      }}
+                      className="w-full px-3 py-2 text-left text-cyan-300 hover:bg-slate-900 flex items-center gap-2 cursor-pointer"
+                    >
+                      <Cpu className="w-3.5 h-3.5 text-cyan-400" />
+                      <span>Dev AI Simulation Lab</span>
+                    </button>
+                  </>
                 )}
 
                 <button
@@ -2864,12 +2881,28 @@ export const VirtualTable: React.FC<VirtualTableProps> = ({ room, onLeaveRoom })
       <RoundSummaryModal
         gameState={gameState}
         onNextRound={() => nextRound(room.id)}
+        onOpenDevFeedback={
+          isDevMode
+            ? () => {
+                setDevFeedbackScope('trick');
+                setShowDevFeedbackModal(true);
+              }
+            : undefined
+        }
       />
 
       <GameOverModal
         gameState={gameState}
         onRestartMatch={() => restartMatch(room.id)}
         onLeaveRoom={onLeaveRoom}
+        onOpenDevFeedback={
+          isDevMode
+            ? () => {
+                setDevFeedbackScope('game');
+                setShowDevFeedbackModal(true);
+              }
+            : undefined
+        }
       />
 
       {/* Per-Game Room Speed & Timings Modal */}
@@ -2913,6 +2946,32 @@ export const VirtualTable: React.FC<VirtualTableProps> = ({ room, onLeaveRoom })
         <SimulationModal
           isOpen={showSimModal}
           onClose={() => setShowSimModal(false)}
+        />
+      )}
+
+      {/* Developer-only Floating Quick Feedback Pill + Modal */}
+      {isDevMode && gameState.phase !== 'waiting' && (
+        <button
+          type="button"
+          onClick={() => {
+            setDevFeedbackScope(undefined);
+            setShowDevFeedbackModal(true);
+          }}
+          className="fixed bottom-3 left-3 z-40 px-2.5 py-1.5 bg-cyan-950/90 hover:bg-cyan-900 border border-cyan-500/60 text-cyan-200 rounded-xl text-[11px] font-bold shadow-lg flex items-center gap-1.5 cursor-pointer transition-all"
+          title="Leave written feedback on current move, previous tricks, bidding, or round"
+        >
+          <span>📝 Dev Note</span>
+        </button>
+      )}
+
+      {isDevMode && (
+        <DevFeedbackModal
+          isOpen={showDevFeedbackModal}
+          onClose={() => setShowDevFeedbackModal(false)}
+          roomId={room.id}
+          gameState={gameState}
+          authorName={user?.name || 'Dev'}
+          initialScope={devFeedbackScope}
         />
       )}
 

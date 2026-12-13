@@ -1,16 +1,18 @@
 import React from 'react';
 import { GameState } from '../types.ts';
 import { getTeamName, SUIT_NAMES, SUIT_SYMBOLS } from '../logic/gameLogic.ts';
-import { ArrowRight, ShieldAlert, Award, Crown, Flame, Sparkles } from 'lucide-react';
+import { ArrowRight, ShieldAlert, Award, Crown, Flame, Sparkles, MessageSquarePlus } from 'lucide-react';
 
 interface RoundSummaryModalProps {
   gameState: GameState;
   onNextRound: () => void;
+  onOpenDevFeedback?: () => void;
 }
 
 export const RoundSummaryModal: React.FC<RoundSummaryModalProps> = ({
   gameState,
   onNextRound,
+  onOpenDevFeedback,
 }) => {
   if (gameState.phase !== 'round_over') return null;
 
@@ -229,14 +231,27 @@ export const RoundSummaryModal: React.FC<RoundSummaryModalProps> = ({
           </div>
         </div>
 
-        {/* Always-Visible Primary CTA */}
-        <button
-          onClick={onNextRound}
-          className="w-full py-2.5 bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-400 hover:to-teal-500 text-slate-950 font-extrabold text-xs sm:text-sm rounded-xl shadow-lg transition-all flex items-center justify-center gap-2 cursor-pointer active:scale-98"
-        >
-          <span>Deal Next Round</span>
-          <ArrowRight className="w-4 h-4" />
-        </button>
+        {/* Always-Visible Primary CTA + Optional Dev Feedback Button */}
+        <div className="flex items-center gap-2">
+          {onOpenDevFeedback && (
+            <button
+              type="button"
+              onClick={onOpenDevFeedback}
+              className="py-2.5 px-3.5 bg-cyan-950/90 hover:bg-cyan-900 border border-cyan-500/60 text-cyan-200 font-bold text-xs rounded-xl transition-all flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
+              title="Leave written feedback on any trick, bid, or this round before dealing next round"
+            >
+              <MessageSquarePlus className="w-4 h-4 text-cyan-300" />
+              <span>Dev Feedback</span>
+            </button>
+          )}
+          <button
+            onClick={onNextRound}
+            className="flex-1 py-2.5 bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-400 hover:to-teal-500 text-slate-950 font-extrabold text-xs sm:text-sm rounded-xl shadow-lg transition-all flex items-center justify-center gap-2 cursor-pointer active:scale-98"
+          >
+            <span>Deal Next Round</span>
+            <ArrowRight className="w-4 h-4" />
+          </button>
+        </div>
       </div>
     </div>
   );

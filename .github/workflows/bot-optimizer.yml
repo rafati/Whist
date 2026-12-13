@@ -37,9 +37,10 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Run non-AI live bot optimizer
+      - name: Run hybrid live bot optimizer
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
           BOARDS="${{ github.event.inputs.boards || '60' }}"
           if [ "${{ github.event.inputs.dry_run }}" = "true" ]; then

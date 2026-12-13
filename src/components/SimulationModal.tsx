@@ -15,7 +15,28 @@ import {
   History,
   Clock,
   ExternalLink,
+  MessageSquareText,
 } from 'lucide-react';
+
+interface DevNoteItem {
+  id: string;
+  roomId: string;
+  roundNumber: number;
+  scope: string;
+  trickIndex?: number | null;
+  isCurrentTrick?: boolean;
+  selectedCardId?: string | null;
+  selectedBidIndex?: number | null;
+  targetSeat?: string | null;
+  category: string;
+  noteText: string;
+  authorName?: string;
+  policyVersion?: string;
+  status: 'pending' | 'analyzed' | string;
+  optimizerResponse?: string | null;
+  analyzedAt?: string | null;
+  timestamp: number;
+}
 
 interface PolicyHistoryItem {
   version: string;
@@ -53,8 +74,9 @@ interface SimulationModalProps {
 export const SimulationModal: React.FC<SimulationModalProps> = ({ isOpen, onClose }) => {
   const [policy, setPolicy] = useState<BotPolicyData | null>(null);
   const [policyHistory, setPolicyHistory] = useState<PolicyHistoryItem[]>([]);
+  const [devNotes, setDevNotes] = useState<DevNoteItem[]>([]);
   const [storageType, setStorageType] = useState<'postgres' | 'local_file'>('local_file');
-  const [activeTab, setActiveTab] = useState<'history' | 'brain'>('history');
+  const [activeTab, setActiveTab] = useState<'history' | 'notes' | 'brain'>('history');
   const [isResetting, setIsResetting] = useState<boolean>(false);
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
   const [isTriggeringOptimizer, setIsTriggeringOptimizer] = useState<boolean>(false);
@@ -105,6 +127,20 @@ export const SimulationModal: React.FC<SimulationModalProps> = ({ isOpen, onClos
     }
   };
 
+  const fetchDevNotes = async () => {
+    try {
+      const res = await fetch(`${apiBase}/api/telemetry/dev-feedback?limit=50`);
+      if (res.ok) {
+        const data = await res.json();
+        if (data.success && Array.isArray(data.notes)) {
+          setDevNotes(data.notes);
+        }
+      }
+    } catch (err) {
+      console.warn('Failed to fetch dev feedback notes:', err);
+    }
+  };
+
   const fetchOptimizerStatus = async (): Promise<OptimizerRunInfo | null> => {
     try {
       const res = await fetch(`${apiBase}/api/bot-brain/optimizer-status`);
@@ -122,7 +158,7 @@ export const SimulationModal: React.FC<SimulationModalProps> = ({ isOpen, onClos
             (prevStatus === 'queued' || prevStatus === 'in_progress') &&
             run?.status === 'completed'
           ) {
-            await Promise.all([fetchPolicy(), fetchPolicyHistory()]);
+            await Promise.all([fetchPolicy(), fetchPolicyHistory(), fetchDevNotes()]);
             showToast(
               run.conclusion === 'success'
                 ? `Optimizer run #${run.runNumber} completed! Policy list refreshed.`
@@ -141,7 +177,7 @@ export const SimulationModal: React.FC<SimulationModalProps> = ({ isOpen, onClos
   const handleRefreshAll = async () => {
     setIsRefreshing(true);
     try {
-      await Promise.all([fetchPolicy(), fetchPolicyHistory(), fetchOptimizerStatus()]);
+      await Promise.all([fetchPolicy(), fetchPolicyHistory(), fetchDevNotes(), fetchOptimizerStatus()]);
     } finally {
       setIsRefreshing(false);
     }
@@ -290,6 +326,20 @@ export const SimulationModal: React.FC<SimulationModalProps> = ({ isOpen, onClos
           >
             <History className="w-3.5 h-3.5" />
             <span>Policy History ({policyHistory.length})</span>
+          </button>
+
+          <button
+            onClick={() => setActiveTab('notes')}
+            className={`pb-2 px-3 font-semibold transition-colors border-b-2 flex items-center gap-1.5 cursor-pointer ${
+              activeTab === 'notes'
+                ? 'border-cyan-400 text-cyan-300'
+                : 'border-transparent text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <MessageSquareText className="w-3.5 h-3.5" />
+            <span>
+              Dev Notes ({devNotes.filter((n) => n.status === 'pending').length} pending)
+            </span>
           </button>
 
           <button
@@ -529,6 +579,111 @@ export const SimulationModal: React.FC<SimulationModalProps> = ({ isOpen, onClos
                                 </li>
                               ))}
                             </ul>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {activeTab === 'notes' && (
+            <div className="space-y-3">
+              <div className="bg-slate-900/70 border border-slate-800 rounded-2xl p-4">
+                <div className="flex items-center justify-between gap-2 mb-3">
+                  <div>
+                    <h3 className="text-xs font-bold text-cyan-300 uppercase tracking-wider flex items-center gap-1.5">
+                      <MessageSquareText className="w-4 h-4" />
+                      <span>Human Dev Feedback Notes</span>
+                    </h3>
+                    <p className="text-[11px] text-slate-400 mt-0.5">
+                      Pending notes are prioritized in the next optimizer run and analyzed by Gemini AI (when GEMINI_API_KEY is set).
+                    </p>
+                  </div>
+                  <button
+                    onClick={handleRefreshAll}
+                    disabled={isRefreshing}
+                    className="py-1 px-2.5 bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-200 rounded-lg text-[11px] font-medium flex items-center gap-1 cursor-pointer transition-colors"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${isRefreshing ? 'animate-spin' : ''}`} />
+                    <span>Refresh</span>
+                  </button>
+                </div>
+
+                {devNotes.length === 0 ? (
+                  <div className="text-xs text-slate-400 py-6 text-center bg-slate-950/60 border border-slate-800 rounded-xl">
+                    No written dev feedback notes yet. Use the <strong>📝 Dev Note</strong> button during play or on the Round Summary / Game Over screens.
+                  </div>
+                ) : (
+                  <div className="space-y-2.5">
+                    {devNotes.map((note) => {
+                      const isPending = note.status === 'pending';
+                      const targetDesc =
+                        note.scope === 'trick'
+                          ? `${note.isCurrentTrick ? 'Live Trick' : note.trickIndex != null ? `Trick #${note.trickIndex + 1}` : 'Trick'}${
+                              note.selectedCardId ? ` • ${note.selectedCardId}` : ''
+                            }`
+                          : note.scope === 'bidding'
+                          ? `Bidding${note.selectedBidIndex != null ? ` • Bid #${note.selectedBidIndex + 1}` : ''}`
+                          : note.scope === 'game'
+                          ? 'Whole Game'
+                          : 'Whole Round';
+
+                      return (
+                        <div
+                          key={note.id}
+                          className={`rounded-xl p-3.5 border text-xs ${
+                            isPending
+                              ? 'bg-amber-950/15 border-amber-700/50'
+                              : 'bg-slate-950 border-slate-800'
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span
+                                className={`text-[10px] px-2 py-0.5 rounded-full font-semibold uppercase ${
+                                  isPending
+                                    ? 'bg-amber-900/70 text-amber-200 border border-amber-600/50'
+                                    : 'bg-emerald-900/60 text-emerald-300 border border-emerald-700/50'
+                                }`}
+                              >
+                                {isPending ? 'Pending Next Run' : 'Analyzed'}
+                              </span>
+                              <span className="text-[10px] bg-slate-800 text-cyan-300 px-2 py-0.5 rounded-full font-mono">
+                                R{note.roundNumber} • {targetDesc}
+                              </span>
+                              <span className="text-[10px] bg-slate-800/90 text-amber-300 px-2 py-0.5 rounded-full">
+                                {note.category.replace('_', ' ')}
+                              </span>
+                              {note.targetSeat && (
+                                <span className="text-[10px] bg-slate-800 text-slate-300 px-2 py-0.5 rounded-full">
+                                  Seat: {note.targetSeat}
+                                </span>
+                              )}
+                            </div>
+                            <span className="text-[10px] text-slate-400 font-mono">
+                              {new Date(note.timestamp).toLocaleString(undefined, {
+                                month: 'short',
+                                day: 'numeric',
+                                hour: '2-digit',
+                                minute: '2-digit',
+                              })}
+                            </span>
+                          </div>
+
+                          <p dir="auto" className="text-slate-100 text-xs leading-relaxed mb-2">
+                            “{note.noteText}”
+                          </p>
+
+                          {note.optimizerResponse && (
+                            <div className="bg-cyan-950/35 border border-cyan-800/50 rounded-lg p-2.5 text-[11px] text-cyan-100 leading-relaxed">
+                              <strong className="text-cyan-300 block mb-0.5">
+                                Optimizer / AI Response:
+                              </strong>
+                              <span>{note.optimizerResponse}</span>
+                            </div>
                           )}
                         </div>
                       );
