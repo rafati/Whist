@@ -1,14 +1,16 @@
 {
-  "version": "3.5.3987",
-  "lastUpdated": "2026-10-24T18:22:00.511Z",
-  "totalSimulatedHands": 795305,
-  "totalMatchesTrained": 112395,
+  "version": "3.5.3988",
+  "lastUpdated": "2026-12-13T10:38:10.919Z",
+  "totalSimulatedHands": 795425,
+  "totalMatchesTrained": 112410,
   "blunderMetrics": {
     "partnerOvertrumpsTotal": 4,
     "deadTrumpLeadsTotal": 75
   },
   "biddingMatrix": {
     "1_Suit": {
+      "level": 1,
+      "contractType": "Suit",
       "minHCP": 10,
       "minSuitLength": 5,
       "empiricalWinRate": 0.816,
@@ -16,6 +18,8 @@
       "sampleSize": 1594
     },
     "1_NT": {
+      "level": 1,
+      "contractType": "NT",
       "minHCP": 14,
       "minSuitLength": 3,
       "empiricalWinRate": 0.816,
@@ -23,6 +27,8 @@
       "sampleSize": 1594
     },
     "2_Suit": {
+      "level": 2,
+      "contractType": "Suit",
       "minHCP": 14,
       "minSuitLength": 5,
       "empiricalWinRate": 0.799,
@@ -30,6 +36,8 @@
       "sampleSize": 1594
     },
     "2_NT": {
+      "level": 2,
+      "contractType": "NT",
       "minHCP": 16,
       "minSuitLength": 3,
       "empiricalWinRate": 0.789,
@@ -37,6 +45,8 @@
       "sampleSize": 1594
     },
     "3_Suit": {
+      "level": 3,
+      "contractType": "Suit",
       "minHCP": 16,
       "minSuitLength": 6,
       "empiricalWinRate": 0.782,
@@ -44,6 +54,8 @@
       "sampleSize": 1594
     },
     "3_NT": {
+      "level": 3,
+      "contractType": "NT",
       "minHCP": 18,
       "minSuitLength": 3,
       "empiricalWinRate": 0.772,
@@ -55,43 +67,43 @@
     {
       "id": "lead_ace_side_suit",
       "name": "Cash Off-Suit Ace",
-      "description": "Lead an Ace in an unbid side suit against Suit contract to secure quick entry",
-      "targetContract": "Suit",
       "weight": 1.27,
       "winsCount": 133018,
-      "trialsCount": 198733
+      "description": "Lead an Ace in an unbid side suit against Suit contract to secure quick entry",
+      "trialsCount": 198733,
+      "targetContract": "Suit"
     },
     {
       "id": "lead_fourth_highest_nt",
       "name": "4th Highest in Longest Suit",
-      "description": "Lead 4th highest from length against No Trump to establish long-suit winners",
-      "targetContract": "NT",
       "weight": 1.27,
       "winsCount": 132983,
-      "trialsCount": 198683
+      "description": "Lead 4th highest from length against No Trump to establish long-suit winners",
+      "trialsCount": 198683,
+      "targetContract": "NT"
     },
     {
       "id": "lead_top_of_sequence",
       "name": "Top of Honor Sequence",
-      "description": "Lead King from KQJ or Queen from QJ10 to force out higher honors cleanly",
-      "targetContract": "Both",
       "weight": 1.27,
       "winsCount": 132908,
-      "trialsCount": 198613
+      "description": "Lead King from KQJ or Queen from QJ10 to force out higher honors cleanly",
+      "trialsCount": 198613,
+      "targetContract": "Both"
     },
     {
       "id": "lead_singleton_ruff",
       "name": "Lead Short Suit for Ruff",
-      "description": "Lead a singleton in an unbid suit against Suit contract to set up partner ruff",
-      "targetContract": "Suit",
       "weight": 1.27,
       "winsCount": 132818,
-      "trialsCount": 198518
+      "description": "Lead a singleton in an unbid suit against Suit contract to set up partner ruff",
+      "trialsCount": 198518,
+      "targetContract": "Suit"
     }
   ],
   "partnershipCoefficients": {
-    "fitBonus8Trumps": 1.85,
-    "fitBonus9PlusTrumps": 3.5,
+    "fitBonus8Trumps": 2,
+    "fitBonus9PlusTrumps": 3.65,
     "voidBonus": 4.5,
     "singletonBonus": 2.8,
     "doubletonBonus": 1.6,
@@ -105,9 +117,24 @@
     "secondHandLowMultiplier": 1.25
   },
   "defenseParameters": {
-    "thirdHandHighAggression": 1.2,
     "secondHandLowDucking": 1.15,
     "partnerVoidLeadPriority": 1.8,
+    "thirdHandHighAggression": 1.2,
     "declarerTrumpDrawThreshold": 10
+  },
+  "lastChangeSummary": {
+    "previousVersion": "3.5.3987",
+    "summary": "Promoted v3.5.3988 over v3.5.3987 (stronger_trump_fit_bonus): won 60% of duplicate boards (+2 net pts, 0 blunders) across 60 boards (2 live + 58 fresh).",
+    "changes": [
+      "Increased 8-card trump fit bonus from 1.85 to 2.00 (+0.15) to value confirmed 8-card trump fits higher.",
+      "Increased 9+ card trump fit bonus from 3.50 to 3.65 (+0.15) to bid more aggressively with dominant trump length."
+    ],
+    "benchmark": {
+      "duplicateWinRate": 60,
+      "netPointsDiff": 2,
+      "boardsEvaluated": 60,
+      "liveHandsAnalyzed": 2,
+      "casualWinRate": 68.2
+    }
   }
 }
