@@ -2194,6 +2194,91 @@ app.get('/api/bot-brain/history', async (req, res) => {
   }
 });
 
+let lastOptimizerTriggerAt = 0;
+
+// Trigger GitHub Actions Live Bot Optimizer remotely (runs on GitHub Actions, zero load on Render)
+app.post('/api/bot-brain/trigger-optimize', async (req, res) => {
+  try {
+    const token = process.env.GITHUB_TOKEN;
+    const repo = process.env.GITHUB_REPO || 'rafati/Whist';
+    const ref = process.env.GITHUB_REF || 'main';
+    const actionsUrl = `https://github.com/${repo}/actions/workflows/bot-optimizer.yml`;
+
+    if (!token) {
+      res.status(400).json({
+        success: false,
+        error:
+          'GITHUB_TOKEN is not configured in Render Environment. Add a GitHub token with Actions (Read & Write) permission to trigger runs from the app.',
+        actionsUrl,
+      });
+      return;
+    }
+
+    const now = Date.now();
+    const cooldownMs = 30 * 1000;
+    if (now - lastOptimizerTriggerAt < cooldownMs) {
+      const waitSec = Math.ceil((cooldownMs - (now - lastOptimizerTriggerAt)) / 1000);
+      res.status(429).json({
+        success: false,
+        error: `Optimizer was just triggered. Please wait ${waitSec}s before triggering again.`,
+        actionsUrl,
+      });
+      return;
+    }
+
+    const dryRun = Boolean(req.body?.dryRun);
+    const boards = Math.min(120, Math.max(12, Number(req.body?.boards) || 60));
+
+    const ghRes = await fetch(
+      `https://api.github.com/repos/${repo}/actions/workflows/bot-optimizer.yml/dispatches`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          Accept: 'application/vnd.github+json',
+          'X-GitHub-Api-Version': '2022-11-28',
+          'Content-Type': 'application/json',
+          'User-Agent': 'Whist-400-Server',
+        },
+        body: JSON.stringify({
+          ref,
+          inputs: {
+            dry_run: String(dryRun),
+            boards: String(boards),
+          },
+        }),
+      }
+    );
+
+    if (!ghRes.ok) {
+      const errText = await ghRes.text().catch(() => '');
+      res.status(ghRes.status).json({
+        success: false,
+        error: `GitHub API returned ${ghRes.status}: ${errText || ghRes.statusText}`,
+        actionsUrl,
+      });
+      return;
+    }
+
+    lastOptimizerTriggerAt = now;
+    res.json({
+      success: true,
+      dryRun,
+      boards,
+      actionsUrl,
+      message: dryRun
+        ? `Dry-run optimizer started on GitHub Actions (${boards} boards).`
+        : `Live optimizer started on GitHub Actions (${boards} boards). Check Policy History in ~2 minutes.`,
+    });
+  } catch (err: any) {
+    console.error('[BotPolicy] Failed to trigger GitHub Actions optimizer:', err);
+    res.status(500).json({
+      success: false,
+      error: err?.message || 'Failed to trigger optimizer workflow',
+    });
+  }
+});
+
 // Reset Bot Brain API
 app.post('/api/bot-brain/reset', (req, res) => {
   const resetPolicy = resetBotPolicy();
