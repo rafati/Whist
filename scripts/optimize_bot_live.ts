@@ -314,7 +314,7 @@ export async function synthesizeGeminiCandidateFromNotes(
   try {
     const { GoogleGenAI } = await import('@google/genai');
     const ai = new GoogleGenAI({ apiKey });
-    const model = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
+    const model = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
 
     const compactNotes = devNotes.slice(0, 15).map((n) => ({
       id: n.id,
