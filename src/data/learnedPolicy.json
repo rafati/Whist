@@ -1,8 +1,8 @@
 {
-  "version": "3.5.3989",
-  "lastUpdated": "2026-12-13T12:49:35.042Z",
-  "totalSimulatedHands": 795545,
-  "totalMatchesTrained": 112425,
+  "version": "3.5.3990",
+  "lastUpdated": "2026-12-15T22:45:11.338Z",
+  "totalSimulatedHands": 795665,
+  "totalMatchesTrained": 112440,
   "blunderMetrics": {
     "partnerOvertrumpsTotal": 4,
     "deadTrumpLeadsTotal": 75
@@ -38,7 +38,7 @@
     "2_NT": {
       "level": 2,
       "contractType": "NT",
-      "minHCP": 16,
+      "minHCP": 16.3,
       "minSuitLength": 3,
       "empiricalWinRate": 0.789,
       "empiricalEV": 3.46,
@@ -56,7 +56,7 @@
     "3_NT": {
       "level": 3,
       "contractType": "NT",
-      "minHCP": 18,
+      "minHCP": 18.3,
       "minSuitLength": 3,
       "empiricalWinRate": 0.772,
       "empiricalEV": 3.76,
@@ -123,18 +123,18 @@
     "declarerTrumpDrawThreshold": 10
   },
   "lastChangeSummary": {
-    "previousVersion": "3.5.3988",
-    "summary": "Promoted v3.5.3989 over v3.5.3988 (stronger_trump_fit_bonus): won 57.9% of duplicate boards (+11 net pts, blunders 7 <= 7) across 60 boards (4 live + 55 fresh).",
+    "previousVersion": "3.5.3989",
+    "summary": "Promoted v3.5.3990 over v3.5.3989 (tighter_nt_thresholds): won 57.9% of duplicate boards (+8 net pts, blunders 5 <= 5) across 60 boards (30 live + 30 fresh).",
     "changes": [
-      "Increased 8-card trump fit bonus from 2.00 to 2.15 (+0.15) to value confirmed 8-card trump fits higher.",
-      "Increased 9+ card trump fit bonus from 3.65 to 3.80 (+0.15) to bid more aggressively with dominant trump length."
+      "Raised 2-NT minimum HCP from 16.00 to 16.30 (+0.30) to bid more selectively (live 2-NT make rate was 65% across 17 hands).",
+      "Raised 3-NT minimum HCP from 18.00 to 18.30 (+0.30) to bid more selectively (live 3-NT make rate was 83% across 6 hands)."
     ],
     "benchmark": {
       "duplicateWinRate": 57.9,
-      "netPointsDiff": 11,
+      "netPointsDiff": 8,
       "boardsEvaluated": 60,
-      "liveHandsAnalyzed": 4,
-      "casualWinRate": 100
+      "liveHandsAnalyzed": 121,
+      "casualWinRate": 63.6
     }
   }
 }
