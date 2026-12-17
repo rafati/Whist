@@ -1,8 +1,8 @@
 {
-  "version": "3.5.3991",
-  "lastUpdated": "2026-12-16T14:03:33.998Z",
-  "totalSimulatedHands": 795785,
-  "totalMatchesTrained": 112455,
+  "version": "3.5.3992",
+  "lastUpdated": "2026-12-17T09:23:11.082Z",
+  "totalSimulatedHands": 795905,
+  "totalMatchesTrained": 112470,
   "blunderMetrics": {
     "partnerOvertrumpsTotal": 4,
     "deadTrumpLeadsTotal": 75
@@ -11,7 +11,7 @@
     "1_Suit": {
       "level": 1,
       "contractType": "Suit",
-      "minHCP": 10,
+      "minHCP": 9.75,
       "minSuitLength": 5,
       "empiricalWinRate": 0.816,
       "empiricalEV": 2.56,
@@ -20,7 +20,7 @@
     "1_NT": {
       "level": 1,
       "contractType": "NT",
-      "minHCP": 14,
+      "minHCP": 13.75,
       "minSuitLength": 3,
       "empiricalWinRate": 0.816,
       "empiricalEV": 2.96,
@@ -123,18 +123,18 @@
     "declarerTrumpDrawThreshold": 10
   },
   "lastChangeSummary": {
-    "previousVersion": "3.5.3990",
-    "summary": "Promoted v3.5.3991 over v3.5.3990 (tighter_high_suit_bids): won 70.6% of duplicate boards (+1 net pts, blunders 7 <= 7) across 60 boards (29 live + 30 fresh).",
+    "previousVersion": "3.5.3991",
+    "summary": "Promoted v3.5.3992 over v3.5.3991 (assertive_opening_bids): won 56% of duplicate boards (+9 net pts, blunders 3 <= 3) across 60 boards (30 live + 30 fresh).",
     "changes": [
-      "Raised 2-Suit minimum HCP from 14.00 to 14.30 (+0.30) to bid more selectively (live 2-Suit make rate was 59% across 22 hands).",
-      "Raised 3-Suit minimum HCP from 16.00 to 16.30 (+0.30) to bid more selectively (live 3-Suit make rate was 44% across 16 hands)."
+      "Lowered 1-Suit minimum HCP from 10.00 to 9.75 (-0.25) to capture more makeable contracts (live 1-Suit make rate was 77% across 39 hands).",
+      "Lowered 1-NT minimum HCP from 14.00 to 13.75 (-0.25) to capture more makeable contracts (live 1-NT make rate was 74% across 38 hands)."
     ],
     "benchmark": {
-      "duplicateWinRate": 70.6,
-      "netPointsDiff": 1,
+      "duplicateWinRate": 56,
+      "netPointsDiff": 9,
       "boardsEvaluated": 60,
-      "liveHandsAnalyzed": 122,
-      "casualWinRate": 70
+      "liveHandsAnalyzed": 156,
+      "casualWinRate": 85.7
     }
   }
 }
