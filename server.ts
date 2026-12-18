@@ -2605,11 +2605,6 @@ app.get('/api/telemetry/dev-feedback', async (req, res) => {
 
 // Vite & Static Middleware Setup
 async function startServer() {
-  await initTelemetryDatabase().catch((err) => {
-    console.warn('[TelemetryDB] Failed to init DB, continuing with local fallback:', err);
-  });
-  await hydrateAndWatchBotPolicy();
-
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
       server: { middlewareMode: true },
@@ -2624,8 +2619,15 @@ async function startServer() {
     });
   }
 
+  // Bind HTTP port immediately so Render wakes cleanly without waiting on Neon DB cold-start
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`Card Game Server running on http://0.0.0.0:${PORT}`);
+
+    initTelemetryDatabase()
+      .then(() => hydrateAndWatchBotPolicy())
+      .catch((err) => {
+        console.warn('[TelemetryDB] Failed to init DB, continuing with local fallback:', err);
+      });
   });
 }
 
