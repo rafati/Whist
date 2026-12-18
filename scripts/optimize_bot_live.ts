@@ -17,7 +17,9 @@
  */
 
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
+import { fork } from 'child_process';
 import { pathToFileURL } from 'url';
 import {
   BotPolicyData,
@@ -880,6 +882,138 @@ export function shouldPromoteCandidate(
   };
 }
 
+/**
+ * Evaluates all candidates in parallel across available CPU cores (e.g., 4 cores on GitHub Actions)
+ * using child_process.fork workers. Produces 100% identical results to sequential evaluation,
+ * with automatic sequential fallback if workers cannot be spawned.
+ */
+export async function evaluateCandidatesInParallel(
+  candidates: Array<{ name: string; policy: BotPolicyData }>,
+  champion: BotPolicyData,
+  boards: GameState[],
+  onResult?: (cand: { name: string; policy: BotPolicyData }, evalRes: DuplicateEvalResult) => void
+): Promise<Array<{ name: string; policy: BotPolicyData; evalRes: DuplicateEvalResult }>> {
+  const cpuCount = typeof os.availableParallelism === 'function' ? os.availableParallelism() : os.cpus().length;
+  const workerCount = Math.min(candidates.length, Math.max(1, Math.min(8, cpuCount)));
+
+  if (workerCount <= 1 || !process.argv[1]) {
+    return candidates.map((cand) => {
+      const evalRes = evaluateCandidateVsChampion(cand.name, cand.policy, champion, boards);
+      onResult?.(cand, evalRes);
+      return { ...cand, evalRes };
+    });
+  }
+
+  const scriptPath = path.resolve(process.argv[1]);
+  const results: Array<{ name: string; policy: BotPolicyData; evalRes: DuplicateEvalResult }> = new Array(
+    candidates.length
+  );
+
+  let nextIdx = 0;
+
+  const runWorker = () =>
+    new Promise<void>((resolve, reject) => {
+      const child = fork(scriptPath, ['--eval-worker'], {
+        execArgv: process.execArgv.filter((arg) => !arg.startsWith('--inspect')),
+        stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
+      });
+
+      let initialized = false;
+
+      const assignNext = () => {
+        if (nextIdx >= candidates.length) {
+          child.send({ type: 'shutdown' });
+          return;
+        }
+        const idx = nextIdx++;
+        const cand = candidates[idx];
+        child.send({ type: 'eval', index: idx, candidateName: cand.name, candidate: cand.policy });
+      };
+
+      child.on('message', (msg: any) => {
+        if (msg?.type === 'ready') {
+          if (!initialized) {
+            initialized = true;
+            child.send({ type: 'init', champion, boards });
+          }
+          return;
+        }
+        if (msg?.type === 'inited') {
+          assignNext();
+          return;
+        }
+        if (msg?.type === 'result') {
+          const idx = msg.index as number;
+          const cand = candidates[idx];
+          const evalRes = msg.evalRes as DuplicateEvalResult;
+          results[idx] = { ...cand, evalRes };
+          onResult?.(cand, evalRes);
+          assignNext();
+          return;
+        }
+        if (msg?.type === 'error') {
+          child.kill();
+          reject(new Error(msg.message || 'Eval worker error'));
+        }
+      });
+
+      child.on('error', (err) => reject(err));
+      child.on('exit', (code) => {
+        if (code === 0 || nextIdx >= candidates.length) {
+          resolve();
+        } else {
+          reject(new Error(`Eval worker exited with code ${code}`));
+        }
+      });
+    });
+
+  try {
+    await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+    return results;
+  } catch (err) {
+    console.warn('⚠️ Parallel worker pool fell back to sequential evaluation:', err);
+    return candidates.map((cand) => {
+      const evalRes = evaluateCandidateVsChampion(cand.name, cand.policy, champion, boards);
+      onResult?.(cand, evalRes);
+      return { ...cand, evalRes };
+    });
+  }
+}
+
+function runEvalWorkerLoop() {
+  let champion: BotPolicyData | null = null;
+  let boards: GameState[] = [];
+
+  process.on('message', (msg: any) => {
+    try {
+      if (msg?.type === 'init') {
+        champion = normalizeBotPolicy(msg.champion);
+        boards = msg.boards || [];
+        process.send?.({ type: 'inited' });
+        return;
+      }
+      if (msg?.type === 'eval' && champion) {
+        const evalRes = evaluateCandidateVsChampion(
+          msg.candidateName,
+          normalizeBotPolicy(msg.candidate),
+          champion,
+          boards
+        );
+        process.send?.({ type: 'result', index: msg.index, evalRes });
+        return;
+      }
+      if (msg?.type === 'shutdown') {
+        process.exit(0);
+      }
+    } catch (err: any) {
+      process.send?.({ type: 'error', message: err?.message || String(err) });
+      process.exit(1);
+    }
+  });
+
+  process.send?.({ type: 'ready' });
+}
+
 async function main() {
   const args = process.argv.slice(2);
   const dryRun = args.includes('--dry-run');
@@ -933,23 +1067,29 @@ async function main() {
   } else if (pendingDevNotes.length > 0 && !process.env.GEMINI_API_KEY) {
     console.log(`ℹ️  [Gemini Hybrid] ${pendingDevNotes.length} pending dev note(s) found; GEMINI_API_KEY not set, running non-AI candidates + flagged-deal benchmarking.`);
   }
-  let bestCandidate: { name: string; policy: BotPolicyData; evalRes: DuplicateEvalResult } | null = null;
+  const evalStartMs = Date.now();
+  const cpuCount = typeof os.availableParallelism === 'function' ? os.availableParallelism() : os.cpus().length;
+  const activeWorkers = Math.min(candidates.length, Math.max(1, Math.min(8, cpuCount)));
+  console.log(`⚡ Evaluating ${candidates.length} candidates across ${activeWorkers} parallel worker(s)...\n`);
 
-  for (const cand of candidates) {
-    const evalRes = evaluateCandidateVsChampion(cand.name, cand.policy, champion, boards);
+  const evaluated = await evaluateCandidatesInParallel(candidates, champion, boards, (cand, evalRes) => {
     console.log(
       `  • ${cand.name.padEnd(34)} | Dup Win: ${evalRes.decisiveWinRate.toFixed(1)}% (${evalRes.candidateWins}W-${evalRes.championWins}L-${evalRes.ties}T) | Net Pts: ${evalRes.netPointsDiff >= 0 ? '+' : ''}${evalRes.netPointsDiff} | Blunders: ${evalRes.candidatePartnerOvertrumps + evalRes.candidateDeadTrumpLeads}`
     );
+  });
 
+  let bestCandidate: { name: string; policy: BotPolicyData; evalRes: DuplicateEvalResult } | null = null;
+  for (const item of evaluated) {
     if (
       !bestCandidate ||
-      evalRes.decisiveWinRate > bestCandidate.evalRes.decisiveWinRate ||
-      (evalRes.decisiveWinRate === bestCandidate.evalRes.decisiveWinRate &&
-        evalRes.netPointsDiff > bestCandidate.evalRes.netPointsDiff)
+      item.evalRes.decisiveWinRate > bestCandidate.evalRes.decisiveWinRate ||
+      (item.evalRes.decisiveWinRate === bestCandidate.evalRes.decisiveWinRate &&
+        item.evalRes.netPointsDiff > bestCandidate.evalRes.netPointsDiff)
     ) {
-      bestCandidate = { name: cand.name, policy: cand.policy, evalRes };
+      bestCandidate = item;
     }
   }
+  console.log(`\n⏱️  Evaluation finished in ${((Date.now() - evalStartMs) / 1000).toFixed(1)}s.`);
 
   let promoted = false;
   if (bestCandidate) {
@@ -1073,8 +1213,12 @@ const isDirectExecution =
   process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
 
 if (isDirectExecution) {
-  main().catch((err) => {
-    console.error('❌ Optimizer failed:', err);
-    process.exit(1);
-  });
+  if (process.argv.includes('--eval-worker')) {
+    runEvalWorkerLoop();
+  } else {
+    main().catch((err) => {
+      console.error('❌ Optimizer failed:', err);
+      process.exit(1);
+    });
+  }
 }
