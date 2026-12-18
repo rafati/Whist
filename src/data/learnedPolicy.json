@@ -1,8 +1,8 @@
 {
-  "version": "3.5.3992",
-  "lastUpdated": "2026-12-17T09:23:11.082Z",
-  "totalSimulatedHands": 795905,
-  "totalMatchesTrained": 112470,
+  "version": "3.5.3993",
+  "lastUpdated": "2026-12-18T09:16:01.823Z",
+  "totalSimulatedHands": 796025,
+  "totalMatchesTrained": 112485,
   "blunderMetrics": {
     "partnerOvertrumpsTotal": 4,
     "deadTrumpLeadsTotal": 75
@@ -102,7 +102,7 @@
     }
   ],
   "partnershipCoefficients": {
-    "fitBonus8Trumps": 2.15,
+    "fitBonus8Trumps": 2.3,
     "fitBonus9PlusTrumps": 3.8,
     "voidBonus": 4.5,
     "singletonBonus": 2.8,
@@ -123,18 +123,17 @@
     "declarerTrumpDrawThreshold": 10
   },
   "lastChangeSummary": {
-    "previousVersion": "3.5.3991",
-    "summary": "Promoted v3.5.3992 over v3.5.3991 (assertive_opening_bids): won 56% of duplicate boards (+9 net pts, blunders 3 <= 3) across 60 boards (30 live + 30 fresh).",
+    "previousVersion": "3.5.3992",
+    "summary": "Promoted v3.5.3993 over v3.5.3992 (stronger_trump_fit_bonus): won 60% of duplicate boards (+4 net pts, blunders 4 <= 5) across 60 boards (30 live + 30 fresh).",
     "changes": [
-      "Lowered 1-Suit minimum HCP from 10.00 to 9.75 (-0.25) to capture more makeable contracts (live 1-Suit make rate was 77% across 39 hands).",
-      "Lowered 1-NT minimum HCP from 14.00 to 13.75 (-0.25) to capture more makeable contracts (live 1-NT make rate was 74% across 38 hands)."
+      "Increased 8-card trump fit bonus from 2.15 to 2.30 (+0.15) to value confirmed 8-card trump fits higher."
     ],
     "benchmark": {
-      "duplicateWinRate": 56,
-      "netPointsDiff": 9,
+      "duplicateWinRate": 60,
+      "netPointsDiff": 4,
       "boardsEvaluated": 60,
-      "liveHandsAnalyzed": 156,
-      "casualWinRate": 85.7
+      "liveHandsAnalyzed": 179,
+      "casualWinRate": 76.2
     }
   }
 }
