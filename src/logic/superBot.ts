@@ -753,20 +753,27 @@ export function solveDoubleDummyTricks(
 }
 
 /**
- * Evaluates candidate legal moves in the endgame (remaining hand <= 5 cards)
- * using the exact Micro-DDS solver across sampled consistent worlds.
- * Rejects aborted searches so node-budget cutoffs never poison move selection!
+ * Evaluates candidate legal moves in the endgame (remaining hand <= 6 cards)
+ * using exact Micro-DDS across 8 belief-consistent sampled worlds (Multi-World PIMC)
+ * with principled card-play tie-breakers (3rd/4th-hand winning, A-K/honor protection,
+ * partner first-discard awareness, and declarer trump extraction).
  */
 export function getMicroDDSCardPlay(
   gameState: GameState,
   seat: Seat,
-  trumpSuit: TrumpSuit
+  trumpSuit: TrumpSuit,
+  policyOverride?: BotPolicyData
 ): Card | null {
   const hand = gameState.hands[seat];
   if (!hand || hand.length === 0) return null;
 
+  const policy = policyOverride || getActiveBotPolicy();
+  const honorProtection = policy.tacticalParameters?.honorDiscardProtection ?? 2.0;
+  const thirdHandHigh = policy.tacticalParameters?.thirdHandHighMultiplier ?? 1.3;
+
   const trick = gameState.currentTrick;
   const isOpeningLead = trick.length === 0;
+  const isThirdHand = trick.length === 2;
   const isFourthHand = trick.length === 3;
   const ledSuit = isOpeningLead ? null : trick[0].card.suit;
 
@@ -775,24 +782,72 @@ export function getMicroDDSCardPlay(
     return legalCards[0] || null;
   }
 
-  // Sample consistent worlds (5 worlds for exact statistical robustness)
-  const worlds = sampleConsistentDeals(gameState, seat, 5);
+  // Sample 8 belief-consistent worlds for stronger PIMC accuracy (reduces single-world artifacts)
+  const worlds = sampleConsistentDeals(gameState, seat, 8);
   if (worlds.length === 0) return null;
 
   const myTeam = getTeam(seat);
   const partner = getPartner(seat);
+  const isDeclarerTeam = Boolean(gameState.declarer && getTeam(gameState.declarer) === myTeam);
   const leader = isOpeningLead ? seat : trick[0].seat;
   const oppWinningBeforePlay =
     !isOpeningLead && evaluateTrickWinner(trick, trumpSuit).winner !== partner;
+  const partnerAvoidSuit = isOpeningLead ? getPartnerAvoidSuit(gameState, seat, trumpSuit) : null;
+  const oppTrumpsLeft =
+    isOpeningLead && trumpSuit !== 'NT' ? countRemainingOpponentTrumps(gameState, seat, trumpSuit) : 0;
 
   let bestCard = legalCards[0];
   let maxAvgScore = -999;
   let validCandidateCount = 0;
 
-  // Helper to check if a candidate wins the current trick immediately (for 4th-hand tie breaking)
-  const winsTrickNow = (c: Card): boolean => {
-    if (!isFourthHand) return false;
+  // Helper to check if a candidate beats the current trick leader immediately
+  const beatsTrickNow = (c: Card): boolean => {
+    if (isOpeningLead) return false;
     return evaluateTrickWinner([...trick, { seat, card: c }], trumpSuit).winner === seat;
+  };
+
+  // Principled tie-breaker score (higher is better) when two moves tie on expected tricks
+  const getTieBreakScore = (c: Card): number => {
+    let score = 0;
+    const isTrump = trumpSuit !== 'NT' && c.suit === trumpSuit;
+    const isMaster = isMasterCard(c, gameState);
+    const isDiscard = !isOpeningLead && ledSuit !== null && c.suit !== ledSuit && !isTrump;
+
+    // 1. In 4th hand (or 3rd hand in-suit), strictly prefer beating opponent's winning card
+    if (oppWinningBeforePlay) {
+      if (isFourthHand && beatsTrickNow(c)) score += 100;
+      else if (isThirdHand && c.suit === ledSuit && thirdHandHigh >= 1.0 && beatsTrickNow(c)) score += 60;
+    }
+
+    // 2. When discarding off-suit: strictly protect Aces, Masters, Kings, and A-K strong suits
+    if (isDiscard) {
+      if (isMaster) score -= 80;
+      if (c.rank === 'A') score -= 90;
+      else if (c.rank === 'K' && honorProtection >= 1.5) score -= 55;
+      else if (c.rank === 'Q' && honorProtection >= 2.2) score -= 25;
+
+      const inSuit = hand.filter((h) => h.suit === c.suit);
+      const hasAK = inSuit.some((h) => h.rank === 'A') && inSuit.some((h) => h.rank === 'K');
+      if (hasAK && honorProtection >= 1.5) score -= 45;
+      // Prefer discarding lower rank cards from weaker suits
+      score -= calculateHCP(inSuit) * 1.5;
+      score -= RANK_VALUES[c.rank] * 0.5;
+      return score;
+    }
+
+    // 3. On lead: avoid partner's first-discarded worst suit, favor declarer trump draw when >= 2 opp trumps left
+    if (isOpeningLead) {
+      if (partnerAvoidSuit && c.suit === partnerAvoidSuit && !isMaster) score -= 35;
+      if (isDeclarerTeam && isTrump && oppTrumpsLeft >= 2) score += 20;
+      if (isTrump && oppTrumpsLeft === 0) score -= 50;
+      if (isMaster) score += 10;
+    }
+
+    // 4. Conserve trumps and high honors when otherwise tied
+    if (isTrump && !isOpeningLead && !beatsTrickNow(c)) score -= 20;
+    if (!isOpeningLead && !beatsTrickNow(c) && isMaster) score -= 40;
+    score -= RANK_VALUES[c.rank] * 0.4;
+    return score;
   };
 
   for (const cand of legalCards) {
@@ -844,45 +899,8 @@ export function getMicroDDSCardPlay(
       maxAvgScore = avgScore;
       bestCard = cand;
     } else if (Math.abs(avgScore - maxAvgScore) <= 1e-6) {
-      // Smart Tie-Breaker:
-      // 1. In 4th hand when opponent is winning, NEVER give away a free trick on a tie!
-      if (isFourthHand && oppWinningBeforePlay) {
-        const candWins = winsTrickNow(cand);
-        const bestWins = winsTrickNow(bestCard);
-        if (candWins && !bestWins) {
-          bestCard = cand;
-          continue;
-        }
-        if (!candWins && bestWins) {
-          continue;
-        }
-      }
-
-      // 2. Never prefer discarding an Ace or Master card over a non-master card on a tie
-      const candIsMaster = isMasterCard(cand, gameState);
-      const bestIsMaster = isMasterCard(bestCard, gameState);
-      if (!isOpeningLead && !winsTrickNow(cand) && !winsTrickNow(bestCard)) {
-        if (bestIsMaster && !candIsMaster) {
-          bestCard = cand;
-          continue;
-        }
-        if (!bestIsMaster && candIsMaster) {
-          continue;
-        }
-      }
-
-      // 3. Prefer non-trump over trump to conserve trump control
-      const isCandTrump = trumpSuit !== 'NT' && cand.suit === trumpSuit;
-      const isBestTrump = trumpSuit !== 'NT' && bestCard.suit === trumpSuit;
-      if (isBestTrump && !isCandTrump) {
+      if (getTieBreakScore(cand) > getTieBreakScore(bestCard)) {
         bestCard = cand;
-      } else if (!isBestTrump && isCandTrump) {
-        // Keep non-trump bestCard
-      } else {
-        // 4. Same trump status: prefer lower rank card to conserve honors
-        if (RANK_VALUES[cand.rank] < RANK_VALUES[bestCard.rank]) {
-          bestCard = cand;
-        }
       }
     }
   }
@@ -1672,7 +1690,7 @@ export function getSuperBotCardPlayWithReason(
       .map((s) => gameState.cardsCount?.[s] ?? gameState.hands?.[s]?.length ?? hand.length)
   );
   if (hand.length <= 6 && maxOtherCards <= 6) {
-    const microDdsPlay = getMicroDDSCardPlay(gameState, seat, trumpSuit);
+    const microDdsPlay = getMicroDDSCardPlay(gameState, seat, trumpSuit, policy);
     if (microDdsPlay) {
       let isMicroDdsBlunder = false;
       const nonTrumpCards = legalCards.filter((c) => isNT || c.suit !== trumpSuit);
@@ -1873,10 +1891,12 @@ export function getSuperBotCardPlayWithReason(
         const hasSurplus = myTrumps.length >= opponentTrumpsLeft;
         const hasTouching = myTrumps.length >= 2 && RANK_VALUES[myTrumps[0].rank] - RANK_VALUES[myTrumps[1].rank] === 1;
         // Partner of declarer leads trump to help declarer strip opponent trumps (prevents side-suit ruffs!)
+        // Require opponentTrumpsLeft >= 2 so partner doesn't lead dead trumps late in the hand
         const partnerSupportDraw =
           isDeclarerPartner &&
+          opponentTrumpsLeft >= 2 &&
           ((declarerTrumpDrawPower >= 1.8 && myTrumps.length >= 2) ||
-            (declarerTrumpDrawPower >= 2.2 && opponentTrumpsLeft >= 2));
+            (declarerTrumpDrawPower >= 2.2 && myTrumps.length >= 1));
 
         if (isMaster || hasSurplus || hasTouching || partnerSupportDraw) {
           const chosen = isMaster || hasTouching ? highestTrump : lowestTrump;
@@ -3020,6 +3040,29 @@ export function analyzePartnerBiddingIntention(
 // Tournament Super Bot Bidding Engine (Expected Value Optimization)
 // -------------------------------------------------------------
 
+/**
+ * Estimates Match-Win Probability in [0, 1] under Tadfeea / Whist 400 (+10 win / -10 elimination) rules.
+ * Accounts for both score differential AND proximity to +10 victory or -10 elimination.
+ */
+export function estimateMatchWinProb(myScore: number, oppScore: number): number {
+  if (myScore >= 10 && oppScore >= 10) return myScore >= oppScore ? 1.0 : 0.0;
+  if (myScore >= 10) return 1.0;
+  if (oppScore >= 10) return 0.0;
+  if (myScore <= -10 && oppScore <= -10) return myScore >= oppScore ? 1.0 : 0.0;
+  if (myScore <= -10) return 0.0;
+  if (oppScore <= -10) return 1.0;
+
+  // Non-linear score value: points near +10 (clinching) and -10 (elimination cliff) carry extra weight
+  const scoreValue = (s: number): number => {
+    let v = s * 0.24;
+    if (s >= 6) v += (s - 5) * 0.14;
+    if (s <= -6) v -= (-5 - s) * 0.16;
+    return v;
+  };
+  const z = scoreValue(myScore) - scoreValue(oppScore);
+  return 1 / (1 + Math.exp(-z));
+}
+
 export interface BotBidDecision {
   bid: Bid;
   reason: string;
@@ -3081,7 +3124,7 @@ export function getSuperBotBidWithReason(
   // Match Context & Vulnerability
   const currentScore = gameState.matchScores[myTeam];
   const oppScore = gameState.matchScores[oppTeam];
-  const isCloseToElimination = currentScore <= -5;
+  const isCloseToElimination = currentScore <= -7;
   const isCloseToVictory = currentScore >= 7; // At +7, a 4-point win (+4) achieves +11 match victory!
 
   const combinedHCP = hcp + partnerAnalysis.estimatedAvgHCP;
@@ -3267,15 +3310,17 @@ export function getSuperBotBidWithReason(
           reason: `Turn 2 1 NT convention: very strong hand controlling ${controls.controlledCount}/4 suits (${hcp} HCP)`,
         };
       }
-      // Turn 2 1 Suit: Occasional, same as Turn 1 1 Suit (4-suit control; or sound 12+ HCP 5-card / 14+ HCP hand)
+      // Turn 2 1 Suit: Occasional, same as Turn 1 1 Suit (4-suit control; or sound playable 5-card with >= 11 HCP)
+      const t2Agg = policy.partnershipCoefficients?.biddingAggression ?? 1.15;
+      const t2Relief = t2Agg > 1.0 ? Math.min(1.0, (t2Agg - 1.0) * 3) : 0;
       if (
         (controls.controlledCount === 4 && (hcp >= 10 || controls.estimatedSoloTricks >= 4.0)) ||
-        (strongest.count >= 5 && hcp >= 12) ||
-        hcp >= 14
+        (strongest.count >= 5 && hcp >= 11.5 - t2Relief) ||
+        hcp >= 13.5 - t2Relief
       ) {
         return {
           bid: { seat, type: 'bid', level: 1, contractType: 'Suit' },
-          reason: `Turn 2 1 Suit convention: controls ${controls.controlledCount}/4 suits (${hcp} HCP)`,
+          reason: `Turn 2 1 Suit convention: playable opening (${hcp} HCP, ${controls.controlledCount}/4 controls)`,
         };
       }
       // Turn 2 Pass: Weak or ordinary hand (never preempt with 2 Suit on Turn 2; let Dealer act on Turn 4)
@@ -3285,22 +3330,27 @@ export function getSuperBotBidWithReason(
       };
     }
 
-    // Turn 1 made a bid — Turn 2 responds using Turn 2 conventions + decoding Turn 1!
+    // Turn 1 made a bid — Turn 2 responds competitively using Turn 2 conventions + decoding Turn 1!
     const t1Level = highest.level || 1;
     const t1Type = highest.contractType || 'Suit';
+    const t2Agg = policy.partnershipCoefficients?.biddingAggression ?? 1.15;
+    const t2Relief = t2Agg > 1.0 ? Math.min(1.5, (t2Agg - 1.0) * 4) : 0;
 
     if (t1Type === 'Suit' && t1Level === 1) {
-      // Over Turn 1 1 Suit: Turn 2 1 NT = 4-suit control; Turn 2 2 Suit = very good hand
-      if (controls.controlledCount === 4 && (hcp >= 12 || controls.estimatedSoloTricks >= 5.0)) {
+      // Over Turn 1 1 Suit: Turn 2 1 NT = 4-suit control; Turn 2 2 Suit = strong competitive hand
+      if (controls.controlledCount === 4 && (hcp >= 12 - t2Relief * 0.5 || controls.estimatedSoloTricks >= 4.8)) {
         return {
           bid: { seat, type: 'bid', level: 1, contractType: 'NT' },
           reason: `Turn 2 1 NT over Turn 1 1 Suit: controls all 4 suits (${hcp} HCP)`,
         };
       }
-      if (strongest.count >= 5 && (hcp >= 12 || effectivePower >= 14)) {
+      if (
+        (strongest.count >= 5 && (hcp >= 12 - t2Relief || effectivePower >= 14 - t2Relief)) ||
+        (strongest.count >= 6 && (hcp >= 10.5 - t2Relief || effectivePower >= 13))
+      ) {
         return {
           bid: { seat, type: 'bid', level: 2, contractType: 'Suit' },
-          reason: `Turn 2 2 Suit over Turn 1 1 Suit: very good hand (${hcp} HCP, ${strongest.count}-card ${strongest.suit})`,
+          reason: `Turn 2 2 Suit over Turn 1 1 Suit: competitive hand (${hcp} HCP, ${strongest.count}-card ${strongest.suit})`,
         };
       }
       return {
@@ -3310,11 +3360,14 @@ export function getSuperBotBidWithReason(
     }
 
     if (t1Type === 'NT' && t1Level === 1) {
-      // Over Turn 1 1 NT (3 controls, 1 missing): respect Anti-NT-over-NT; bid 2 Suit with very good hand
-      if (strongest.count >= 5 && (hcp >= 12 || effectivePower >= 14)) {
+      // Over Turn 1 1 NT (3 controls, 1 missing): respect Anti-NT-over-NT; compete 2 Suit with strong suit
+      if (
+        (strongest.count >= 5 && (hcp >= 12 - t2Relief || effectivePower >= 14 - t2Relief)) ||
+        (strongest.count >= 6 && (hcp >= 10 - t2Relief || effectivePower >= 13))
+      ) {
         return {
           bid: { seat, type: 'bid', level: 2, contractType: 'Suit' },
-          reason: `Turn 2 2 Suit over Turn 1 1 NT: very good hand (${hcp} HCP, ${strongest.count}-card ${strongest.suit})`,
+          reason: `Turn 2 2 Suit over Turn 1 1 NT: competitive hand (${hcp} HCP, ${strongest.count}-card ${strongest.suit})`,
         };
       }
       return {
@@ -3326,8 +3379,8 @@ export function getSuperBotBidWithReason(
     if (t1Type === 'Suit' && t1Level === 2 && oppHighestIsWeakPreempt) {
       // Turn 1 bid 2 Suit (very weak preempt!): Turn 2 can bid 3 Suit with powerhouse, else pass to let Dealer match 2 Suit!
       if (
-        (controls.hasTwoStrongSuits && controls.estimatedSoloTricks >= 6.0) ||
-        (strongest.count >= 6 && (hcp >= 13 || effectivePower >= 16))
+        (controls.hasTwoStrongSuits && controls.estimatedSoloTricks >= 5.8) ||
+        (strongest.count >= 6 && (hcp >= 12.5 - t2Relief || effectivePower >= 15.5 - t2Relief))
       ) {
         return {
           bid: { seat, type: 'bid', level: 3, contractType: 'Suit' },
@@ -3339,16 +3392,17 @@ export function getSuperBotBidWithReason(
         reason: `Turn 2 Pass over Turn 1 weak 2 Suit: letting Dealer partner match 2 Suit cleanly`,
       };
     }
-    // For higher Turn 1 bids (3 Suit, 4 Suit, 2 NT+), fall through to competitive EV evaluation below
+    // For higher Turn 1 bids (3 Suit, 4 Suit, 2 NT+), fall through to Match-Equity / Sacrifice evaluation below
   }
 
-  // 3. Dealer Privilege Resolution on Turn 4 (Final Turn)
+  // 3. Dealer Privilege Resolution on Turn 4 (Final Turn — Competitive & Match-Aware)
+  let dealerHandledMatchFailure = false;
   if (isDealer && isFinalTurn && highest && highest.type === 'bid' && highest.level) {
     const privileges = getDealerPrivileges(highest);
+    const dealerAgg = policy.partnershipCoefficients?.biddingAggression ?? 1.15;
+    const dealerRelief = dealerAgg > 1.0 ? Math.min(1.5, (dealerAgg - 1.0) * 4) : 0;
 
     // If partner (Turn 2) already holds the winning bid:
-    // Insight #4 (Board #25): Only upgrade Turn 2's 2 Suit to 2 NT with 3+ stoppers and strong HCP
-    // (14+ HCP, or 12+ when close to victory); otherwise pass and protect partner's winning 2 Suit!
     if (gameState.highestBidder === partner) {
       if (
         highest.contractType === 'Suit' &&
@@ -3356,7 +3410,7 @@ export function getSuperBotBidWithReason(
         !opponentBidNT &&
         ntReady &&
         ntStoppers >= 3 &&
-        (hcp >= 14 || (hcp >= 12 && isCloseToVictory))
+        (hcp >= 14 - dealerRelief * 0.5 || (hcp >= 12 && isCloseToVictory))
       ) {
         return {
           bid: { seat, type: 'bid', level: 2, contractType: 'NT' },
@@ -3377,31 +3431,39 @@ export function getSuperBotBidWithReason(
       partnerAnalysis.intention === 'two_suited_strong';
     const partnerPassed = partnerAnalysis.intention === 'pass';
 
-    // A. Match Suit: Level-calibrated! Never blindly match 3-Suit/4-Suit with 1-Suit values!
+    // A. Match Suit: Same-level steal privilege! Calibrated by level & live biddingAggression.
     if (privileges.canMatchSuit && privileges.matchedSuitLevel) {
       const matchLvl = privileges.matchedSuitLevel;
       let shouldMatchSuit = false;
 
       if (matchLvl === 1) {
-        // 7 tricks needed
-        const dealerCanSupport = strongest.count >= 4 && (hcp >= 8 || effectivePower >= 9);
-        const dealerHasOwnSuit = strongest.count >= minSuitLen && (hcp >= minSuitHcp - 1 || effectivePower >= minSuitHcp);
-        shouldMatchSuit = (partnerHasOpening && dealerCanSupport) || dealerHasOwnSuit || combinedPower >= 19.5;
+        // 7 tricks needed — same-level steal over opponent's 1 Suit is high-value!
+        const dealerCanSupport = strongest.count >= 4 && (hcp >= 7.5 || effectivePower >= 8.5);
+        const dealerHasOwnSuit =
+          strongest.count >= minSuitLen &&
+          (hcp >= minSuitHcp - 1.5 - dealerRelief * 0.5 || effectivePower >= minSuitHcp - 0.5 - dealerRelief * 0.5);
+        const strongBalancedSteal = strongest.count >= 4 && hcp >= 12 - dealerRelief;
+        shouldMatchSuit =
+          (partnerHasOpening && dealerCanSupport) ||
+          dealerHasOwnSuit ||
+          strongBalancedSteal ||
+          combinedPower >= 18.5 - dealerRelief;
       } else if (matchLvl === 2) {
-        // 8 tricks needed (if opponent's 2 Suit was a Turn 1 weak preempt, slightly easier to take!)
-        const dealerCanSupport = partnerHasOpening && strongest.count >= 4 && (hcp >= 8 || effectivePower >= 9);
+        // 8 tricks needed (if opponent's 2 Suit was a Turn 1 weak preempt, punish it aggressively!)
+        const dealerCanSupport = partnerHasOpening && strongest.count >= 4 && (hcp >= 7.5 || effectivePower >= 8.5);
         const dealerHasOwnSuit = oppHighestIsWeakPreempt
-          ? strongest.count >= 5 && (hcp >= 10 || effectivePower >= 12)
+          ? strongest.count >= 5 && (hcp >= 9.5 - dealerRelief * 0.5 || effectivePower >= 11 - dealerRelief * 0.5)
           : !partnerPassed
-          ? strongest.count >= 5 && (hcp >= 11 || effectivePower >= 13)
-          : strongest.count >= 5 && (hcp >= 13 || effectivePower >= 15);
-        shouldMatchSuit = dealerCanSupport || dealerHasOwnSuit || (partnerHasOpening && combinedPower >= 22);
+          ? strongest.count >= 5 && (hcp >= 10.5 - dealerRelief * 0.5 || effectivePower >= 12.5 - dealerRelief * 0.5)
+          : strongest.count >= 5 && (hcp >= 12 - dealerRelief * 0.5 || effectivePower >= 14 - dealerRelief * 0.5);
+        shouldMatchSuit =
+          dealerCanSupport || dealerHasOwnSuit || (partnerHasOpening && combinedPower >= 21 - dealerRelief);
       } else if (matchLvl === 3) {
-        // 9 tricks needed: Strict calibration (previous uncalibrated code had 38% make rate!)
+        // 9 tricks needed: Keep strict calibration (never match weak 9-HCP hand when partner passed)
         const strongPartnerFit =
           partnerHasOpening &&
-          ((strongest.count >= 5 && hcp >= 11 && combinedPower >= 25) ||
-            (strongest.count >= 6 && effectivePower >= 13 && combinedPower >= 24));
+          ((strongest.count >= 5 && hcp >= 11 - dealerRelief * 0.5 && combinedPower >= 24.5 - dealerRelief) ||
+            (strongest.count >= 6 && effectivePower >= 12.5 - dealerRelief * 0.5 && combinedPower >= 23.5 - dealerRelief));
         const soloPowerhouse =
           !partnerHasOpening &&
           strongest.count >= 6 &&
@@ -3430,8 +3492,7 @@ export function getSuperBotBidWithReason(
     }
 
     // B. Match NT: Opponent already called NT!
-    // STRICT WHIST 400 RULE: Calling NT when opposite side called NT is extremely wrong (~25% make rate),
-    // UNLESS we hold 1-2 straight running suits that can start from Trick 1 lead and fulfill the contract!
+    // STRICT WHIST 400 RULE: Calling NT when opposite side called NT is only allowed with straight running suits!
     if (privileges.canMatchNT && privileges.matchedNTLevel) {
       const targetTricks = 6 + privileges.matchedNTLevel;
       if (straightAnalysis.canFulfillFromLead(targetTricks)) {
@@ -3447,14 +3508,13 @@ export function getSuperBotBidWithReason(
         };
       }
 
-      // Otherwise, if Dealer has a dominant long suit (e.g. 6+ cards), consider outbidding in Suit (minL + 1)
-      // instead of suicidal NT match!
+      // Otherwise, if Dealer has a dominant long suit (6+ cards), outbid in Suit (minL + 1)
       const nextSuitLevel = privileges.matchedNTLevel + 1;
       if (nextSuitLevel <= 3) {
         const strongSuitOverNT =
           nextSuitLevel === 2
-            ? strongest.count >= 6 && (hcp >= 11 || effectivePower >= 14) && (!partnerPassed || effectivePower >= 16)
-            : strongest.count >= 6 && (hcp >= 14 || (partnerHasOpening && effectivePower >= 14 && combinedPower >= 25));
+            ? strongest.count >= 6 && (hcp >= 10.5 - dealerRelief * 0.5 || effectivePower >= 13.5 - dealerRelief * 0.5) && (!partnerPassed || effectivePower >= 15)
+            : strongest.count >= 6 && (hcp >= 13.5 - dealerRelief * 0.5 || (partnerHasOpening && effectivePower >= 13.5 && combinedPower >= 24.5));
         if (strongSuitOverNT) {
           return {
             bid: {
@@ -3469,10 +3529,9 @@ export function getSuperBotBidWithReason(
       }
     }
 
-    // C. If opponent bid 1 Suit (or Turn 1 weak 2 Suit) and Dealer holds a balanced NT hand with stoppers (no opponent NT),
-    // Dealer can legitimately upgrade to 1 NT (or 2 NT over weak 2 Suit)!
+    // C. Upgrade over opponent's 1 Suit / weak 2 Suit to NT with balanced stoppers
     if (!opponentBidNT && highest.contractType === 'Suit' && highest.level === 1 && (balanced || ntReady) && ntStoppers >= 2) {
-      if ((partnerHasOpening && hcp >= 10) || (!partnerPassed && hcp >= 15) || (partnerPassed && hcp >= 17)) {
+      if ((partnerHasOpening && hcp >= 10) || (!partnerPassed && hcp >= 14.5 - dealerRelief * 0.5) || (partnerPassed && hcp >= 16.5 - dealerRelief * 0.5)) {
         return {
           bid: {
             seat,
@@ -3484,7 +3543,7 @@ export function getSuperBotBidWithReason(
         };
       }
     }
-    if (!opponentBidNT && oppHighestIsWeakPreempt && highest.contractType === 'Suit' && highest.level === 2 && (balanced || ntReady) && ntStoppers >= 3 && hcp >= 13) {
+    if (!opponentBidNT && oppHighestIsWeakPreempt && highest.contractType === 'Suit' && highest.level === 2 && (balanced || ntReady) && ntStoppers >= 3 && hcp >= 12.5) {
       return {
         bid: {
           seat,
@@ -3496,7 +3555,9 @@ export function getSuperBotBidWithReason(
       };
     }
 
-    return { bid: { seat, type: 'pass' }, reason: `Turn 4 Dealer passed: values insufficient to match safely` };
+    // Do NOT blindly return pass here! Allow Turn 4 Dealer to evaluate Match-Aware Suit Sacrifices
+    // (Section 6) when facing a big opponent NT or match-winning bid!
+    dealerHandledMatchFailure = true;
   }
 
   // =========================================================================
@@ -3627,20 +3688,23 @@ export function getSuperBotBidWithReason(
   };
 
   if (!highest || highest.type === 'pass') {
-    // Opening auction: Always open 1 Suit (or 1 NT / 2 NT for doubled points)
+    // Late-position opening (Turn 3 after Pass,Pass or Turn 4 after Pass,Pass,Pass):
+    // No Turn-1 control constraints apply — open aggressively on playable hands so good deals aren't passed out!
     const tSuit1 = policy.biddingMatrix['1_Suit'];
     const minSuit1Len = tSuit1?.minSuitLength ?? 5;
     const minSuit1Hcp = tSuit1?.minHCP ?? 10;
+    const lateSeatBonus = myTurnIndex >= 2 ? 1.0 : 0;
     if (
-      (strongest.count >= minSuit1Len && (hcp >= minSuit1Hcp || effectivePower >= minSuit1Hcp + 1 || ruleOf20)) ||
-      (strongest.count >= 4 && hcp >= minSuit1Hcp + 3)
+      (strongest.count >= minSuit1Len &&
+        (hcp >= minSuit1Hcp - lateSeatBonus || effectivePower >= minSuit1Hcp + 0.5 - lateSeatBonus || ruleOf20)) ||
+      (strongest.count >= 4 && hcp >= minSuit1Hcp + 2 - lateSeatBonus)
     ) {
       candidateBids.push({ level: 1, type: 'Suit' });
     }
     // High-reward 1 NT: balanced or NT-ready hand with stoppers (or straight running suit!)
     const tNT1 = policy.biddingMatrix['1_NT'];
     const minNT1Hcp = tNT1?.minHCP ?? 14;
-    if ((canBidNTAtLevel(1) && hcp >= minNT1Hcp) || straightAnalysis.canFulfillFromLead(7)) {
+    if ((canBidNTAtLevel(1) && hcp >= minNT1Hcp - lateSeatBonus * 0.5) || straightAnalysis.canFulfillFromLead(7)) {
       candidateBids.push({ level: 1, type: 'NT' });
     }
     // 2 NT: balanced or NT-ready hand governed by learned threshold (or 8+ straight running tricks!)
@@ -3649,7 +3713,7 @@ export function getSuperBotBidWithReason(
     if ((canBidNTAtLevel(2) && hcp >= minNT2Hcp) || straightAnalysis.canFulfillFromLead(8)) {
       candidateBids.push({ level: 2, type: 'NT' });
     }
-  } else {
+  } else if (!dealerHandledMatchFailure) {
     // Opponent is currently winning the auction.
     const minL = highest.level || 1;
     const nextL = minL + 1;
@@ -3753,13 +3817,39 @@ export function getSuperBotBidWithReason(
     (b) => b.level <= 4 && isBidHigher(b.level, b.type, highest)
   );
 
-  // 5. Expected Value (EV) Evaluation (Calibrated Smooth Curve + Live Bidding Aggression)
+  // 5. Unified Match-Win Equity Evaluator (Turns 3 & 4 — compares Match-Win Probability of Bidding vs. Passing!)
   const biddingAggression = policy.partnershipCoefficients?.biddingAggression ?? 1.15;
   const sacrificeWillingness = policy.partnershipCoefficients?.sacrificeWillingness ?? 1.0;
   const isTrailingMatch = currentScore <= oppScore - 3 && currentScore > -7;
 
+  // Baseline Match-Win Probability if we PASS right now
+  let passMatchEquity = estimateMatchWinProb(currentScore, oppScore);
+  if (highest && highest.type === 'bid' && highest.level && highest.contractType && getTeam(highest.seat) !== myTeam) {
+    const oppLvl = highest.level;
+    const oppNT = highest.contractType === 'NT';
+    const oppMakeProbBase = oppHighestIsWeakPreempt
+      ? 0.42
+      : oppLvl === 1
+      ? 0.72
+      : oppLvl === 2
+      ? 0.66
+      : 0.58;
+    // Strong defensive controls lower opponent's chance of making their contract
+    const defBrake = controls.controlledCount >= 3 ? 0.10 : hcp >= 12 ? 0.06 : 0;
+    const oppMakeProb = Math.max(0.25, oppMakeProbBase - defBrake);
+    const oppGain = oppNT ? oppLvl * 2 + 0.3 : oppLvl + 0.3;
+    const oppPen = oppNT ? oppLvl * 2 : oppLvl;
+    const defGain = oppNT ? 2 : 1;
+    passMatchEquity =
+      oppMakeProb * estimateMatchWinProb(currentScore, oppScore + oppGain) +
+      (1 - oppMakeProb) * estimateMatchWinProb(currentScore + defGain, oppScore - oppPen);
+  } else if (!highest || highest.type === 'pass') {
+    // Passing on Turn 3 after Pass,Pass surrenders opening initiative to Dealer (slight equity drag)
+    if (myTurnIndex === 2) passMatchEquity -= 0.015;
+  }
+
   let bestBidOption: { level: number; type: ContractType } | null = null;
-  let maxEV = -999;
+  let maxEquityGain = -999;
 
   for (const cand of validCandidates) {
     const matrixEntry = policy.biddingMatrix[`${cand.level}_${cand.type}`];
@@ -3785,7 +3875,6 @@ export function getSuperBotBidWithReason(
           : policy.partnershipCoefficients.fitBonus8Trumps;
         expectedTricks += fitBonus;
       }
-      // If opponent already announced strong NT strength, side-suit honors are less likely to cash
       if (opponentBidNT) {
         expectedTricks -= 0.45;
       }
@@ -3793,8 +3882,6 @@ export function getSuperBotBidWithReason(
       if (strongest.count >= 5) {
         expectedTricks += (strongest.count - 4) * 0.4;
       }
-      // In Whist 400, NT declarer leads Trick 1: holding 3+ stoppers (when opp did NOT bid NT)
-      // grants a clear lead-initiative advantage!
       if (!opponentBidNT && ntStoppers >= 3) {
         expectedTricks += 0.45;
       }
@@ -3803,8 +3890,7 @@ export function getSuperBotBidWithReason(
       }
     }
 
-    // Calibrated aggression bonus for playable hands with strong shape/controls or trailing score
-    // (never applied when partner passed on marginal hands or when near elimination)
+    // Calibrated aggression bonus for playable hands (never applied to weak partner-passed hands)
     if (!isCloseToElimination && !(partnerPassed && hcp <= 11)) {
       const aggDelta = Math.max(-0.25, Math.min(0.45, (biddingAggression - 1.0) * 0.7));
       const hasPlayableShape =
@@ -3820,7 +3906,7 @@ export function getSuperBotBidWithReason(
 
     expectedTricks = Math.min(13, Math.max(2, expectedTricks));
 
-    // Smooth piecewise-linear win probability curve (eliminates harsh cliff around margin = 0)
+    // Smooth piecewise-linear win probability curve
     const margin = expectedTricks - tricksNeeded;
     let winProb: number;
     if (margin >= 1.0) winProb = 0.94;
@@ -3831,36 +3917,47 @@ export function getSuperBotBidWithReason(
     else if (margin >= -1.5) winProb = 0.08 + (margin + 1.5) * 0.28;
     else winProb = 0.04;
 
-    let calculatedEV = 0;
     const defTricksOverSix = Math.max(0, (13 - expectedTricks) - 6);
+    let rewardIfMade: number;
+    let penaltySelf: number;
+    let defScoreGained: number;
     if (cand.type === 'Suit') {
-      const rewardIfMade = Math.max(1, expectedTricks - 6);
-      const penaltyIfSet = -cand.level - defTricksOverSix;
-      calculatedEV = winProb * rewardIfMade + (1 - winProb) * penaltyIfSet;
+      rewardIfMade = Math.max(cand.level, expectedTricks - 6);
+      penaltySelf = cand.level;
+      defScoreGained = defTricksOverSix;
     } else {
-      const rewardIfMade = cand.level * 2 + Math.max(0, expectedTricks - tricksNeeded);
+      rewardIfMade = cand.level * 2 + Math.max(0, expectedTricks - tricksNeeded);
+      penaltySelf = cand.level * 2;
       const defDoubledTricks = Math.min(cand.level, defTricksOverSix);
       const defRegularTricks = Math.max(0, defTricksOverSix - cand.level);
-      const defScoreGained = defDoubledTricks * 2 + defRegularTricks;
-      const penaltyIfSet = -(cand.level * 2 + defScoreGained);
-      calculatedEV = winProb * rewardIfMade + (1 - winProb) * penaltyIfSet;
+      defScoreGained = defDoubledTricks * 2 + defRegularTricks;
     }
 
-    const empiricalBaseEV = matrixEntry ? matrixEntry.empiricalEV : calculatedEV;
-    const empiricalWinRate = matrixEntry ? matrixEntry.empiricalWinRate : 0.80;
-    const evAdjustmentRatio = empiricalWinRate > 0 ? winProb / empiricalWinRate : 1.0;
-    const blendedEV = 0.5 * calculatedEV + 0.5 * (empiricalBaseEV * evAdjustmentRatio);
+    const candMatchEquity =
+      winProb * estimateMatchWinProb(currentScore + rewardIfMade, oppScore) +
+      (1 - winProb) * estimateMatchWinProb(currentScore - penaltySelf, oppScore + defScoreGained);
 
-    let ev = blendedEV;
-    if (isCloseToElimination) ev -= 2.0;
+    // Also compute raw expected points (preserves NT doubled-point preference over Suit on strong NT hands!)
+    const rawPointEV = winProb * rewardIfMade - (1 - winProb) * (penaltySelf + defScoreGained);
+    const empiricalBaseEV = matrixEntry ? matrixEntry.empiricalEV : rawPointEV;
+    const empiricalWinRate = matrixEntry ? matrixEntry.empiricalWinRate : 0.78;
+    const evRatio = empiricalWinRate > 0 ? winProb / empiricalWinRate : 1.0;
+    const blendedPointEV = 0.5 * rawPointEV + 0.5 * (empiricalBaseEV * evRatio);
 
-    // Live-tunable EV entry threshold: higher biddingAggression accepts slightly tighter positive shots
-    const minEvThreshold = isCloseToElimination
-      ? 0.5
-      : Math.max(-0.25, 0.1 - Math.max(0, biddingAggression - 1.0) * 0.6);
+    // Combined Match-Equity + Point-EV score:
+    // Match equity drives pass-vs-bid & match-clinching decisions; blendedPointEV preserves high-reward NT upgrades!
+    const equityGain = candMatchEquity - passMatchEquity;
+    const combinedScore = equityGain * 10 + blendedPointEV * 0.35;
 
-    if (ev > minEvThreshold && ev > maxEV) {
-      maxEV = ev;
+    // Require positive match-win equity OR strong blended EV over passing
+    const minEquityGain = partnerPassed && hcp <= 10
+      ? 0.06
+      : isCloseToElimination
+      ? 0.03
+      : Math.max(-0.005, 0.006 - Math.max(0, biddingAggression - 1.0) * 0.025);
+
+    if ((equityGain > minEquityGain || (blendedPointEV > 0.35 && equityGain > -0.005)) && combinedScore > maxEquityGain) {
+      maxEquityGain = combinedScore;
       bestBidOption = cand;
     }
   }
@@ -3873,7 +3970,7 @@ export function getSuperBotBidWithReason(
         level: bestBidOption.level,
         contractType: bestBidOption.type,
       },
-      reason: `Bid ${bestBidOption.level} ${bestBidOption.type} (Expected Value: ${maxEV >= 0 ? '+' : ''}${maxEV.toFixed(2)})`,
+      reason: `Bid ${bestBidOption.level} ${bestBidOption.type} (Match-Equity Score: +${maxEquityGain.toFixed(2)})`,
     };
   }
 
@@ -3931,7 +4028,7 @@ export function getSuperBotBidWithReason(
         const netSwingOverPass = expectedSacNet - passEV;
         const requiredSwing = oppMatchWinThreat
           ? 0.5 / Math.max(0.5, sacrificeWillingness)
-          : 1.4 / Math.max(0.5, sacrificeWillingness);
+          : 2.0 / Math.max(0.5, sacrificeWillingness);
 
         if (netSwingOverPass >= requiredSwing) {
           return {
