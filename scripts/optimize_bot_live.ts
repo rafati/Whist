@@ -98,6 +98,18 @@ const COEFF_BOUNDS: Record<keyof BotPolicyData['partnershipCoefficients'], { min
   singletonBonus: { min: 1.2, max: 2.8 },
   doubletonBonus: { min: 0.4, max: 1.6 },
   supportRaiseMinHCP: { min: 6.5, max: 9.0 },
+  biddingAggression: { min: 0.85, max: 1.6 },
+  sacrificeWillingness: { min: 0.0, max: 2.0 },
+};
+
+const TACTICAL_BOUNDS: Record<keyof BotPolicyData['tacticalParameters'], { min: number; max: number }> = {
+  finesseAggression: { min: 0.8, max: 2.5 },
+  partnerVoidLeadPriority: { min: 1.0, max: 3.5 },
+  declarerTrumpDrawPower: { min: 1.0, max: 3.0 },
+  thirdHandHighMultiplier: { min: 0.8, max: 2.5 },
+  secondHandLowMultiplier: { min: 0.8, max: 2.5 },
+  honorDiscardProtection: { min: 1.0, max: 3.5 },
+  unsupportedLeadPenalty: { min: 0.8, max: 3.0 },
 };
 
 function clamp(val: number, min: number, max: number): number {
@@ -264,7 +276,7 @@ export function buildEvaluationBoards(
 }
 
 /**
- * Applies bounded non-AI tag adjustments when pending dev notes flag overbidding or underbidding.
+ * Applies bounded non-AI tag adjustments when pending dev notes flag bidding OR card-play issues.
  */
 export function buildDevTagCandidate(
   champion: BotPolicyData,
@@ -272,24 +284,94 @@ export function buildDevTagCandidate(
 ): BotPolicyData | null {
   let overbids = 0;
   let underbids = 0;
+  let badDiscards = 0;
+  let badTrumps = 0;
+  let badLeads = 0;
+  let missedFinesses = 0;
+
   for (const n of devNotes) {
     if (n.category === 'overbid') overbids++;
     if (n.category === 'underbid') underbids++;
+    if (n.category === 'bad_discard') badDiscards++;
+    if (n.category === 'bad_trump') badTrumps++;
+    if (n.category === 'bad_lead') badLeads++;
+    if (n.category === 'missed_finesse') missedFinesses++;
   }
-  if (overbids === 0 && underbids === 0) return null;
 
   const candidate = clonePolicy(champion);
-  const delta = overbids >= underbids ? 0.25 : -0.2;
-  for (const key of Object.keys(candidate.biddingMatrix)) {
-    const bound = BIDDING_HCP_BOUNDS[key];
-    if (!bound) continue;
-    candidate.biddingMatrix[key].minHCP = clamp(
-      candidate.biddingMatrix[key].minHCP + delta,
-      bound.min,
-      bound.max
-    );
+  let changed = false;
+
+  if (overbids > 0 || underbids > 0) {
+    const delta = overbids >= underbids ? 0.25 : -0.2;
+    for (const key of Object.keys(candidate.biddingMatrix)) {
+      const bound = BIDDING_HCP_BOUNDS[key];
+      if (!bound) continue;
+      const next = clamp(candidate.biddingMatrix[key].minHCP + delta, bound.min, bound.max);
+      if (next !== candidate.biddingMatrix[key].minHCP) {
+        candidate.biddingMatrix[key].minHCP = next;
+        changed = true;
+      }
+    }
   }
-  return candidate;
+
+  if (badDiscards > 0) {
+    const next = clamp(
+      candidate.tacticalParameters.honorDiscardProtection + 0.4,
+      TACTICAL_BOUNDS.honorDiscardProtection.min,
+      TACTICAL_BOUNDS.honorDiscardProtection.max
+    );
+    if (next !== candidate.tacticalParameters.honorDiscardProtection) {
+      candidate.tacticalParameters.honorDiscardProtection = next;
+      changed = true;
+    }
+  }
+
+  if (badTrumps > 0) {
+    const next = clamp(
+      candidate.tacticalParameters.declarerTrumpDrawPower + 0.3,
+      TACTICAL_BOUNDS.declarerTrumpDrawPower.min,
+      TACTICAL_BOUNDS.declarerTrumpDrawPower.max
+    );
+    if (next !== candidate.tacticalParameters.declarerTrumpDrawPower) {
+      candidate.tacticalParameters.declarerTrumpDrawPower = next;
+      changed = true;
+    }
+  }
+
+  if (badLeads > 0) {
+    const nextLead = clamp(
+      candidate.tacticalParameters.unsupportedLeadPenalty + 0.35,
+      TACTICAL_BOUNDS.unsupportedLeadPenalty.min,
+      TACTICAL_BOUNDS.unsupportedLeadPenalty.max
+    );
+    const nextVoid = clamp(
+      candidate.tacticalParameters.partnerVoidLeadPriority + 0.2,
+      TACTICAL_BOUNDS.partnerVoidLeadPriority.min,
+      TACTICAL_BOUNDS.partnerVoidLeadPriority.max
+    );
+    if (
+      nextLead !== candidate.tacticalParameters.unsupportedLeadPenalty ||
+      nextVoid !== candidate.tacticalParameters.partnerVoidLeadPriority
+    ) {
+      candidate.tacticalParameters.unsupportedLeadPenalty = nextLead;
+      candidate.tacticalParameters.partnerVoidLeadPriority = nextVoid;
+      changed = true;
+    }
+  }
+
+  if (missedFinesses > 0) {
+    const next = clamp(
+      candidate.tacticalParameters.finesseAggression + 0.25,
+      TACTICAL_BOUNDS.finesseAggression.min,
+      TACTICAL_BOUNDS.finesseAggression.max
+    );
+    if (next !== candidate.tacticalParameters.finesseAggression) {
+      candidate.tacticalParameters.finesseAggression = next;
+      changed = true;
+    }
+  }
+
+  return changed ? candidate : null;
 }
 
 /**
@@ -316,27 +398,49 @@ export async function synthesizeGeminiCandidateFromNotes(
     const ai = new GoogleGenAI({ apiKey });
     const model = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
 
-    const compactNotes = devNotes.slice(0, 15).map((n) => ({
-      id: n.id,
-      roundNumber: n.roundNumber,
-      scope: n.scope,
-      category: n.category,
-      targetSeat: n.targetSeat,
-      trickNumber: n.isCurrentTrick ? 'live' : n.trickIndex != null ? n.trickIndex + 1 : null,
-      selectedCardId: n.selectedCardId,
-      selectedBidIndex: n.selectedBidIndex != null ? n.selectedBidIndex + 1 : null,
-      noteText: n.noteText,
-      contract: n.snapshot?.contractLevel
-        ? `${n.snapshot.contractLevel} ${n.snapshot.contractType} (Trump: ${n.snapshot.trumpSuit}, Declarer: ${n.snapshot.declarer})`
-        : 'Bidding',
-      auction: (n.snapshot?.auctionHistory || []).map(
-        (b: any) => `${b.seat}:${b.type === 'pass' ? 'Pass' : `${b.level}${b.contractType}`}`
-      ),
-      tricksCount: (n.snapshot?.tricksHistory || []).length,
-    }));
+    const compactNotes = devNotes.slice(0, 15).map((n) => {
+      const initialHandsCompact = n.snapshot?.initialHands
+        ? Object.fromEntries(
+            SEATS.map((s) => [s, (n.snapshot.initialHands?.[s] || []).map((c: Card) => c.id).join(' ')])
+          )
+        : undefined;
+      const tricksTranscript = (n.snapshot?.tricksHistory || []).map((t: any, i: number) => {
+        const plays = (t.cards || []).map((p: any) => `${p.seat?.[0] || '?'}:${p.card?.id || '?'}`).join(' ');
+        return `T${t.trickNumber || i + 1}(${t.ledSuit || '?'}): ${plays} -> ${t.winner || '?'}`;
+      });
+      return {
+        id: n.id,
+        roundNumber: n.roundNumber,
+        scope: n.scope,
+        category: n.category,
+        targetSeat: n.targetSeat,
+        flaggedTrickNumber: n.isCurrentTrick ? 'live' : n.trickIndex != null ? n.trickIndex + 1 : null,
+        selectedCardId: n.selectedCardId,
+        selectedBidIndex: n.selectedBidIndex != null ? n.selectedBidIndex + 1 : null,
+        noteText: n.noteText,
+        contract: n.snapshot?.contractLevel
+          ? `${n.snapshot.contractLevel} ${n.snapshot.contractType} (Trump: ${n.snapshot.trumpSuit}, Declarer: ${n.snapshot.declarer})`
+          : 'Bidding',
+        initialHands: initialHandsCompact,
+        auction: (n.snapshot?.auctionHistory || []).map(
+          (b: any) => `${b.seat}:${b.type === 'pass' ? 'Pass' : `${b.level}${b.contractType}`}`
+        ),
+        fullTricksTranscript: tricksTranscript,
+      };
+    });
 
     const prompt = `You are a Tarneeb / Whist 400 AI Strategy Engineer.
 A human developer left written feedback notes on recent live games played by SuperBot.
+IMPORTANT: Both BIDDING and CARD-PLAY TECHNIQUES are live-tunable via policy parameters!
+- Bidding: biddingMatrix minHCP, partnershipCoefficients
+- Card-Play Techniques (tacticalParameters):
+  * honorDiscardProtection (1.0..3.5): higher protects A-K suits, Kings, and Queens from being discarded
+  * declarerTrumpDrawPower (1.0..3.0): higher makes declarer & partner draw opponent trumps earlier to prevent ruffs
+  * unsupportedLeadPenalty (0.8..3.0): higher avoids leading weak unsupported side suits as defender
+  * partnerVoidLeadPriority (1.0..3.5): higher prioritizes short-suit / partner-void ruff leads on defense
+  * finesseAggression (0.8..2.5): higher leads low toward tenaces / working suits before cashing
+  * thirdHandHighMultiplier (0.8..2.5): higher plays stronger 3rd-hand honors
+  * secondHandLowMultiplier (0.8..2.5): higher enforces strict 2nd-hand ducking
 
 Current Champion Policy (active tunable parameters):
 ${JSON.stringify(
@@ -345,23 +449,25 @@ ${JSON.stringify(
       Object.entries(champion.biddingMatrix).map(([k, v]) => [k, { minHCP: v.minHCP, minSuitLength: v.minSuitLength }])
     ),
     partnershipCoefficients: champion.partnershipCoefficients,
+    tacticalParameters: champion.tacticalParameters,
   },
   null,
   2
 )}
 
-Human Dev Feedback Notes:
+Human Dev Feedback Notes (treat category like bad_discard/bad_lead/bad_trump/overbid as criticism of a mistake):
 ${JSON.stringify(compactNotes, null, 2)}
 
 Task:
-1. Analyze each note and write a concise 1-2 sentence response explaining whether it can be addressed by tuning bidding/partnership weights or if it requires a code-level rule change in superBot.ts.
-2. Propose small, conservative adjustments to biddingMatrix minHCP and/or partnershipCoefficients if warranted by the notes.
+1. For each note, write a concise 1-2 sentence response explaining which live parameter(s) (bidding or card-play tacticalParameters) you adjusted to address it, or if it additionally needs a code-level rule change in superBot.ts.
+2. Propose targeted, conservative adjustments to biddingMatrix minHCP, partnershipCoefficients, and/or tacticalParameters.
 
-Return ONLY valid JSON (no markdown fences):
+Return ONLY valid JSON:
 {
   "overallSummary": "1-2 sentence summary of what you learned from the dev notes",
   "biddingMinHcpUpdates": { "1_Suit": number, "1_NT": number, "2_Suit": number, "2_NT": number, "3_Suit": number, "3_NT": number },
-  "partnershipCoefficientsUpdates": { "fitBonus8Trumps": number, "fitBonus9PlusTrumps": number, "voidBonus": number, "singletonBonus": number, "doubletonBonus": number, "supportRaiseMinHCP": number },
+  "partnershipCoefficientsUpdates": { "fitBonus8Trumps": number, "fitBonus9PlusTrumps": number, "voidBonus": number, "singletonBonus": number, "doubletonBonus": number, "supportRaiseMinHCP": number, "biddingAggression": number, "sacrificeWillingness": number },
+  "tacticalParametersUpdates": { "honorDiscardProtection": number, "declarerTrumpDrawPower": number, "unsupportedLeadPenalty": number, "partnerVoidLeadPriority": number, "finesseAggression": number, "thirdHandHighMultiplier": number, "secondHandLowMultiplier": number },
   "noteResponses": [
     { "id": "exact note id", "response": "1-2 sentence plain-English reply to the developer" }
   ]
@@ -370,6 +476,9 @@ Return ONLY valid JSON (no markdown fences):
     const aiRes = await ai.models.generateContent({
       model,
       contents: prompt,
+      config: {
+        responseMimeType: 'application/json',
+      },
     });
 
     let raw = (aiRes.text || '').trim();
@@ -400,6 +509,20 @@ Return ONLY valid JSON (no markdown fences):
           const clamped = clamp(val, bound.min, bound.max);
           if (clamped !== candidate.partnershipCoefficients[k]) {
             candidate.partnershipCoefficients[k] = clamped;
+            changed = true;
+          }
+        }
+      }
+    }
+
+    if (parsed.tacticalParametersUpdates && typeof parsed.tacticalParametersUpdates === 'object') {
+      for (const [key, val] of Object.entries(parsed.tacticalParametersUpdates)) {
+        const k = key as keyof BotPolicyData['tacticalParameters'];
+        const bound = TACTICAL_BOUNDS[k];
+        if (bound && typeof val === 'number' && Number.isFinite(val)) {
+          const clamped = clamp(val, bound.min, bound.max);
+          if (clamped !== candidate.tacticalParameters[k]) {
+            candidate.tacticalParameters[k] = clamped;
             changed = true;
           }
         }
@@ -531,6 +654,61 @@ export function buildCandidatePolicies(
     BIDDING_HCP_BOUNDS['3_NT'].max
   );
   candidates.push({ name: 'tighter_nt_thresholds', policy: tighterNT });
+
+  // 7. [Card Play] Stronger honor discard protection & 2nd-hand discipline
+  const protectHonors = clonePolicy(champion);
+  protectHonors.tacticalParameters.honorDiscardProtection = clamp(
+    protectHonors.tacticalParameters.honorDiscardProtection + 0.4,
+    TACTICAL_BOUNDS.honorDiscardProtection.min,
+    TACTICAL_BOUNDS.honorDiscardProtection.max
+  );
+  protectHonors.tacticalParameters.secondHandLowMultiplier = clamp(
+    protectHonors.tacticalParameters.secondHandLowMultiplier + 0.2,
+    TACTICAL_BOUNDS.secondHandLowMultiplier.min,
+    TACTICAL_BOUNDS.secondHandLowMultiplier.max
+  );
+  candidates.push({ name: 'cardplay_honor_protection', policy: protectHonors });
+
+  // 8. [Card Play] More assertive declarer & partner trump extraction
+  const drawTrumps = clonePolicy(champion);
+  drawTrumps.tacticalParameters.declarerTrumpDrawPower = clamp(
+    drawTrumps.tacticalParameters.declarerTrumpDrawPower + 0.35,
+    TACTICAL_BOUNDS.declarerTrumpDrawPower.min,
+    TACTICAL_BOUNDS.declarerTrumpDrawPower.max
+  );
+  candidates.push({ name: 'cardplay_trump_extraction', policy: drawTrumps });
+
+  // 9. [Card Play] Disciplined defensive leads (avoid weak unsupported leads, favor ruff leads)
+  const disciplinedLeads = clonePolicy(champion);
+  disciplinedLeads.tacticalParameters.unsupportedLeadPenalty = clamp(
+    disciplinedLeads.tacticalParameters.unsupportedLeadPenalty + 0.35,
+    TACTICAL_BOUNDS.unsupportedLeadPenalty.min,
+    TACTICAL_BOUNDS.unsupportedLeadPenalty.max
+  );
+  disciplinedLeads.tacticalParameters.partnerVoidLeadPriority = clamp(
+    disciplinedLeads.tacticalParameters.partnerVoidLeadPriority + 0.25,
+    TACTICAL_BOUNDS.partnerVoidLeadPriority.min,
+    TACTICAL_BOUNDS.partnerVoidLeadPriority.max
+  );
+  candidates.push({ name: 'cardplay_defensive_leads', policy: disciplinedLeads });
+
+  // 10. [Bidding] Assertive bidding style (captures more playable contracts)
+  const assertiveStyle = clonePolicy(champion);
+  assertiveStyle.partnershipCoefficients.biddingAggression = clamp(
+    (assertiveStyle.partnershipCoefficients.biddingAggression ?? 1.15) + 0.15,
+    COEFF_BOUNDS.biddingAggression.min,
+    COEFF_BOUNDS.biddingAggression.max
+  );
+  candidates.push({ name: 'assertive_bidding_style', policy: assertiveStyle });
+
+  // 11. [Bidding] Tactical Suit sacrifice defense against big opponent NT / match-winning bids
+  const sacrificeDefense = clonePolicy(champion);
+  sacrificeDefense.partnershipCoefficients.sacrificeWillingness = clamp(
+    (sacrificeDefense.partnershipCoefficients.sacrificeWillingness ?? 1.0) + 0.3,
+    COEFF_BOUNDS.sacrificeWillingness.min,
+    COEFF_BOUNDS.sacrificeWillingness.max
+  );
+  candidates.push({ name: 'tactical_sacrifice_defense', policy: sacrificeDefense });
 
   return candidates;
 }

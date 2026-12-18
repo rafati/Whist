@@ -1028,9 +1028,13 @@ export function getSuitPreferenceDiscard(
   gameState: GameState,
   seat: Seat,
   legalCards: Card[],
-  trumpSuit: TrumpSuit
+  trumpSuit: TrumpSuit,
+  policyOverride?: BotPolicyData
 ): Card {
   if (legalCards.length === 1) return legalCards[0];
+
+  const policy = policyOverride || getActiveBotPolicy();
+  const honorProtection = policy.tacticalParameters?.honorDiscardProtection ?? 2.0;
 
   const ledSuit = gameState.currentTrick?.[0]?.card.suit;
   const candidateSuits = SUITS.filter((s) => s !== ledSuit && (trumpSuit === 'NT' || s !== trumpSuit));
@@ -1045,28 +1049,34 @@ export function getSuitPreferenceDiscard(
   }
 
   // Classify every card in pool into strict safety tiers so we NEVER discard an Ace,
-  // master winner, or unguard a K-x when safe spot discards exist!
+  // master winner, strong A-K suit card, or unguard a K-x when safe spot discards exist!
   const isCardMaster = (c: Card) => isMasterCard(c, gameState);
   const cardsInSuit = (s: Suit) => (gameState.hands[seat] || []).filter((c) => c.suit === s);
 
-  // Check if discarding card `c` unguards a K-x (2 cards with K) or Q-x-x (3 cards with Q)
+  // Check if discarding card `c` unguards a K-x / Q-x-x or sheds from a strong A-K suit
   const wouldUnguardHonor = (c: Card): boolean => {
     const inS = cardsInSuit(c.suit);
+    const hasA = inS.some((x) => x.rank === 'A');
     const hasK = inS.some((x) => x.rank === 'K');
     const hasQ = inS.some((x) => x.rank === 'Q');
+    if (honorProtection >= 1.5 && hasA && hasK) return true; // Preserve A-K running/strong suit
     if (hasK && inS.length === 2 && c.rank !== 'K') return true; // K-x guard
     if (hasQ && inS.length === 3 && c.rank !== 'Q') return true; // Q-x-x guard
+    if (honorProtection >= 2.2 && hasK && inS.length <= 3) return true; // Extra K-x-x guard when protection is high
     return false;
   };
 
-  // Tier 1: Non-master spot cards (<= 10) that do NOT unguard a K-x / Q-x-x
+  // Tier 1: Non-master spot cards (<= 10) that do NOT unguard a K-x / Q-x-x / A-K suit
   const tier1SafeSpots = pool.filter(
     (c) => RANK_VALUES[c.rank] <= 10 && !isCardMaster(c) && !wouldUnguardHonor(c)
   );
   // Tier 2: Any non-master spot card (<= 10) even if it unguards a Q-x-x / K-x
   const tier2AnySpots = pool.filter((c) => RANK_VALUES[c.rank] <= 10 && !isCardMaster(c));
-  // Tier 3: Non-master J/Q/K honors (never Aces/masters!)
-  const tier3NonMasterHonors = pool.filter((c) => !isCardMaster(c) && c.rank !== 'A');
+  // Tier 3: Non-master J/Q/K honors (never Aces/masters; prefer shedding J/Q before K when protection is high)
+  const tier3NonMasterHonors = pool.filter(
+    (c) => !isCardMaster(c) && c.rank !== 'A' && (honorProtection < 1.5 || c.rank !== 'K')
+  );
+  const tier3bNonMasterKings = pool.filter((c) => !isCardMaster(c) && c.rank !== 'A');
   // Tier 4: Last resort (only if EVERY single non-trump card is an Ace/Master!)
   const safePool =
     tier1SafeSpots.length > 0
@@ -1075,6 +1085,8 @@ export function getSuitPreferenceDiscard(
       ? tier2AnySpots
       : tier3NonMasterHonors.length > 0
       ? tier3NonMasterHonors
+      : tier3bNonMasterKings.length > 0
+      ? tier3bNonMasterKings
       : pool;
 
   // Only pick discard suits that ACTUALLY HAVE a card in safePool!
@@ -1084,14 +1096,15 @@ export function getSuitPreferenceDiscard(
     return sorted[0];
   }
 
-  // Evaluate each suit's strength (honors + length + master presence) and discard from the WORST suit.
-  // If we already made a first void discard and still hold safe cards in that worst suit, keep shedding from it.
+  // Evaluate each suit's strength (honors weighted by live honorDiscardProtection + length + master presence)
+  // and discard from the WORST suit.
   const priorFirstDiscard = getFirstVoidDiscardedSuit(gameState, seat, trumpSuit);
+  const hcpWeight = 1.5 * honorProtection;
   const suitStrength = (s: Suit): number => {
     const inS = cardsInSuit(s);
     const hcp = calculateHCP(inS);
     const hasMaster = inS.some((c) => isCardMaster(c));
-    return hcp * 3 + inS.length * 1.5 + (hasMaster ? 4 : 0);
+    return hcp * hcpWeight + inS.length * 1.5 + (hasMaster ? 4 : 0);
   };
 
   const suitsToConsider = [...discardableSuits].sort((a, b) => {
@@ -1319,10 +1332,16 @@ function inSuitSplit(inSuit: Card[], preferredRank: Rank, lowerRank: Rank): Card
 export function getGrandmasterOpeningLead(
   gameState: GameState,
   seat: Seat,
-  trumpSuit: TrumpSuit
+  trumpSuit: TrumpSuit,
+  policyOverride?: BotPolicyData
 ): Card {
   const hand = gameState.hands[seat];
   if (!hand || hand.length === 0) throw new Error('No cards in hand for seat ' + seat);
+
+  const policy = policyOverride || getActiveBotPolicy();
+  const tp = policy.tacticalParameters;
+  const partnerVoidLeadPriority = tp?.partnerVoidLeadPriority ?? 2.2;
+  const unsupportedLeadPenalty = tp?.unsupportedLeadPenalty ?? 1.6;
 
   const isNT = trumpSuit === 'NT';
   const myTeam = getTeam(seat);
@@ -1439,8 +1458,8 @@ export function getGrandmasterOpeningLead(
       if (ranks.has('10') && ranks.has('9')) return inSuit.find((c) => c.rank === '10')!;
     }
 
-    // 2C. Singleton Lead when holding side trumps (to obtain an immediate ruff!)
-    if (hasSideTrumps) {
+    // 2C. Singleton Lead when holding side trumps (controlled by live partnerVoidLeadPriority)
+    if (hasSideTrumps && partnerVoidLeadPriority >= 1.5) {
       const singletons: Card[] = [];
       for (const suit of SUITS) {
         if (suit === trumpSuit) continue;
@@ -1456,8 +1475,8 @@ export function getGrandmasterOpeningLead(
       }
     }
 
-    // 2D. Avoid leading away from unsupported honors into declarer's tenaces!
-    const safeCandidates: Card[] = [];
+    // 2D. Avoid leading away from unsupported honors or weak long side suits (controlled by unsupportedLeadPenalty)
+    const safeCandidates: Array<{ card: Card; penalty: number }> = [];
     for (const card of hand) {
       if (card.suit === trumpSuit) continue;
       const inSuit = hand.filter((c) => c.suit === card.suit);
@@ -1470,13 +1489,21 @@ export function getGrandmasterOpeningLead(
         !hasTouchingHonor && (ranks.has('K') || ranks.has('Q') || (ranks.has('A') && inSuit.length > 1));
 
       if (!isUnsupportedHonorSuit) {
-        safeCandidates.push(card);
+        // Penalize leading from weak 3+ card suits with no honor support (prefer doubletons for ruffing potential)
+        const hcpInSuit = calculateHCP(inSuit);
+        const isWeakLongSuit = inSuit.length >= 3 && hcpInSuit === 0;
+        const isDoubletonRuffable = inSuit.length === 2 && hasSideTrumps && hcpInSuit === 0;
+        const penalty =
+          (isWeakLongSuit ? unsupportedLeadPenalty * 2 : 0) -
+          (isDoubletonRuffable ? partnerVoidLeadPriority * 0.8 : 0) +
+          RANK_VALUES[card.rank] * 0.05;
+        safeCandidates.push({ card, penalty });
       }
     }
 
     if (safeCandidates.length > 0) {
-      safeCandidates.sort((a, b) => RANK_VALUES[a.rank] - RANK_VALUES[b.rank]);
-      return safeCandidates[0];
+      safeCandidates.sort((a, b) => a.penalty - b.penalty);
+      return safeCandidates[0].card;
     }
 
     // 2E. Defensive Fallback (NEVER fall through into Declarer Lead and pull trumps for declarer!):
@@ -1599,12 +1626,21 @@ export function getSuperBotCardPlayWithReason(
   gameState: GameState,
   seat: Seat,
   trumpSuit: TrumpSuit,
-  _policyOverride?: BotPolicyData
+  policyOverride?: BotPolicyData
 ): BotCardPlayDecision {
   const hand = gameState.hands[seat];
   if (!hand || hand.length === 0) {
     throw new Error('No cards in hand for seat ' + seat);
   }
+
+  const policy = policyOverride || getActiveBotPolicy();
+  const tp = policy.tacticalParameters;
+  const honorDiscardProtection = tp?.honorDiscardProtection ?? 2.0;
+  const declarerTrumpDrawPower = tp?.declarerTrumpDrawPower ?? 1.8;
+  const partnerVoidLeadPriority = tp?.partnerVoidLeadPriority ?? 2.2;
+  const finesseAggression = tp?.finesseAggression ?? 1.4;
+  const thirdHandHighMultiplier = tp?.thirdHandHighMultiplier ?? 1.3;
+  const secondHandLowMultiplier = tp?.secondHandLowMultiplier ?? 1.2;
 
   const trick = gameState.currentTrick;
   const isOpeningLead = trick.length === 0;
@@ -1729,18 +1765,61 @@ export function getSuperBotCardPlayWithReason(
         }
       }
 
-      // Invariant Guard 8: NEVER discard an off-suit non-trump Ace when non-master spot discards exist
+      // Invariant Guard 7b (3rd hand): When opponent is winning the trick in-suit (e.g., 2nd hand played Q)
+      // and we can legally beat it in-suit (e.g., K over Q), NEVER passively duck under opponent's winner
+      // just because omniscient minimax expects a 4th-hand ruff (tuned by live thirdHandHighMultiplier >= 1.0).
+      if (isThirdHand && inLedSuit.length >= 2 && thirdHandHighMultiplier >= 1.0) {
+        const curWinBefore = evaluateTrickWinner(trick, trumpSuit);
+        if (curWinBefore.winner !== partner) {
+          const microBeatsOpp =
+            evaluateTrickWinner([...trick, { seat, card: microDdsPlay }], trumpSuit).winner === seat;
+          if (!microBeatsOpp) {
+            const canBeatInSuit = inLedSuit.some(
+              (c) => evaluateTrickWinner([...trick, { seat, card: c }], trumpSuit).winner === seat
+            );
+            if (canBeatInSuit) {
+              isMicroDdsBlunder = true;
+            }
+          }
+        }
+      }
+
+      // Invariant Guard 8: NEVER discard an off-suit non-trump Ace (or King/Queen under live honorDiscardProtection)
+      // or falsely signal away an A-K strong suit when safe weaker-suit discards exist
+      const protectedDiscardRanks =
+        honorDiscardProtection >= 2.4
+          ? ['A', 'K', 'Q']
+          : honorDiscardProtection >= 1.5
+          ? ['A', 'K']
+          : ['A'];
       if (
         !isOpeningLead &&
-        microDdsPlay.rank === 'A' &&
         microDdsPlay.suit !== ledSuit &&
         (isNT || microDdsPlay.suit !== trumpSuit)
       ) {
-        const hasSaferDiscard = nonTrumpCards.some(
-          (c) => c.rank !== 'A' && !isMasterCard(c, gameState) && RANK_VALUES[c.rank] <= 10
-        );
-        if (hasSaferDiscard) {
-          isMicroDdsBlunder = true;
+        const isProtectedRank = protectedDiscardRanks.includes(microDdsPlay.rank);
+        const inMicroSuit = hand.filter((c) => c.suit === microDdsPlay.suit);
+        const isStrongAKSuitDiscard =
+          honorDiscardProtection >= 1.5 &&
+          inMicroSuit.some((c) => c.rank === 'A') &&
+          inMicroSuit.some((c) => c.rank === 'K');
+
+        if (isProtectedRank) {
+          const hasSaferDiscard = nonTrumpCards.some(
+            (c) => !protectedDiscardRanks.includes(c.rank) && !isMasterCard(c, gameState) && RANK_VALUES[c.rank] <= 10
+          );
+          if (hasSaferDiscard) {
+            isMicroDdsBlunder = true;
+          }
+        } else if (isStrongAKSuitDiscard) {
+          const hasNonAKDiscard = nonTrumpCards.some((c) => {
+            if (c.suit === microDdsPlay.suit) return false;
+            const inOther = hand.filter((x) => x.suit === c.suit);
+            return !(inOther.some((x) => x.rank === 'A') && inOther.some((x) => x.rank === 'K'));
+          });
+          if (hasNonAKDiscard) {
+            isMicroDdsBlunder = true;
+          }
         }
       }
 
@@ -1775,35 +1854,44 @@ export function getSuperBotCardPlayWithReason(
   if (isOpeningLead) {
     // Trick 1 Opening Lead: Grandmaster Opening Lead Engine
     if (gameState.tricksHistory.length === 0) {
-      const lead = getGrandmasterOpeningLead(gameState, seat, trumpSuit);
+      const lead = getGrandmasterOpeningLead(gameState, seat, trumpSuit, policy);
       return { card: lead, reason: `Grandmaster trick 1 opening lead: ${lead.id}` };
     }
 
     // Subsequent Trick Leads (Tricks 2-13):
-    // A. Declarer Continuous Trump Extraction:
+    // A. Declarer & Partner Continuous Trump Extraction (tuned by live declarerTrumpDrawPower):
     if (!isNT && isDeclarerTeam) {
       const opponentTrumpsLeft = countRemainingOpponentTrumps(gameState, seat, trumpSuit);
       const myTrumps = legalCards.filter((c) => c.suit === trumpSuit);
+      const isDeclarerPartner = Boolean(gameState.declarer && gameState.declarer !== seat);
 
-      // Continuous extraction: as long as opponents hold trumps, keep pulling if we have master trump or length surplus
       if (opponentTrumpsLeft > 0 && myTrumps.length > 0) {
         myTrumps.sort((a, b) => RANK_VALUES[b.rank] - RANK_VALUES[a.rank]);
         const highestTrump = myTrumps[0];
+        const lowestTrump = myTrumps[myTrumps.length - 1];
         const isMaster = isMasterCard(highestTrump, gameState);
         const hasSurplus = myTrumps.length >= opponentTrumpsLeft;
         const hasTouching = myTrumps.length >= 2 && RANK_VALUES[myTrumps[0].rank] - RANK_VALUES[myTrumps[1].rank] === 1;
+        // Partner of declarer leads trump to help declarer strip opponent trumps (prevents side-suit ruffs!)
+        const partnerSupportDraw =
+          isDeclarerPartner &&
+          ((declarerTrumpDrawPower >= 1.8 && myTrumps.length >= 2) ||
+            (declarerTrumpDrawPower >= 2.2 && opponentTrumpsLeft >= 2));
 
-        if (isMaster || hasSurplus || hasTouching) {
+        if (isMaster || hasSurplus || hasTouching || partnerSupportDraw) {
+          const chosen = isMaster || hasTouching ? highestTrump : lowestTrump;
           return {
-            card: highestTrump,
-            reason: `Continuous declarer trump extraction: ${highestTrump.id} (${opponentTrumpsLeft} opp trumps left)`,
+            card: chosen,
+            reason: partnerSupportDraw && !isMaster
+              ? `Partner trump lead to draw opponent trumps: ${chosen.id} (${opponentTrumpsLeft} opp trumps left)`
+              : `Continuous declarer trump extraction: ${chosen.id} (${opponentTrumpsLeft} opp trumps left)`,
           };
         }
       }
     }
 
-    // B. Defensive Partner Void Ruffing (Confirmed void + partner has trumps in suit contract):
-    if (!isNT && !isDeclarerTeam) {
+    // B. Defensive Partner Void Ruffing (controlled by live partnerVoidLeadPriority):
+    if (!isNT && !isDeclarerTeam && partnerVoidLeadPriority >= 1.2) {
       const partnerHasTrumps = !beliefs[partner].voids[trumpSuit] && (gameState.cardsCount?.[partner] ?? gameState.hands?.[partner]?.length ?? 0) > 0;
       if (partnerHasTrumps) {
         for (const suit of SUITS) {
@@ -1917,10 +2005,10 @@ export function getSuperBotCardPlayWithReason(
       }
 
       // F3. Unsupported non-master honor with length (e.g. K-x-x or Q-x-x):
-      // Lead low (4th-best or lowest spot) to protect honor and develop suit!
+      // Controlled by live finesseAggression: lead low toward tenaces when >= 1.1, else cash top honor
       const topCard = inSuit[0];
       const isHonor = ['K', 'Q', 'J'].includes(topCard.rank);
-      if (isHonor) {
+      if (isHonor && finesseAggression >= 1.1) {
         const spotIndex = inSuit.length >= 4 ? 3 : inSuit.length - 1;
         const chosen = inSuit[spotIndex];
         return { card: chosen, reason: `Led 4th-best/low ${chosen.id} to protect unsupported ${topCard.id} and develop working suit ${targetSuit}` };
@@ -2031,8 +2119,8 @@ export function getSuperBotCardPlayWithReason(
         return { card: inLedSuitAsc[0], reason: `Partner winning with ${partnerWinningRank}: ducked ${inLedSuitAsc[0].id} to conserve strength` };
       }
 
-      // Third Hand High when partner led spot card (3rd hand):
-      if (isThirdHand) {
+      // Third Hand High when partner led spot card (3rd hand, tuned by thirdHandHighMultiplier):
+      if (isThirdHand && (thirdHandHighMultiplier >= 1.0 || !['J', '10'].includes(partnerWinningRank))) {
         const winningInSuit = inLedSuit.filter((c) => {
           const test = [...trick, { seat, card: c }];
           return evaluateTrickWinner(test, trumpSuit).winner === seat;
@@ -2062,7 +2150,7 @@ export function getSuperBotCardPlayWithReason(
       // On 4th hand: Partner ALREADY WON the trick! NEVER ruff partner's trick!
       if (isFourthHand) {
         if (nonTrumpCards.length > 0) {
-          const discard = getSuitPreferenceDiscard(gameState, seat, nonTrumpCards, trumpSuit);
+          const discard = getSuitPreferenceDiscard(gameState, seat, nonTrumpCards, trumpSuit, policy);
           return { card: discard, reason: `Partner won trick: discarded off-suit loser ${discard.id}` };
         }
         const trumpsAsc = [...legalCards].sort((a, b) => RANK_VALUES[a.rank] - RANK_VALUES[b.rank]);
@@ -2073,7 +2161,7 @@ export function getSuperBotCardPlayWithReason(
       // INVARIANT 1: If partner is winning with a TRUMP, NEVER overtrump partner!
       if (currentLeaderWinner.winningCard.suit === trumpSuit) {
         if (nonTrumpCards.length > 0) {
-          const discard = getSuitPreferenceDiscard(gameState, seat, nonTrumpCards, trumpSuit);
+          const discard = getSuitPreferenceDiscard(gameState, seat, nonTrumpCards, trumpSuit, policy);
           return { card: discard, reason: `Partner winning with trump: discarded loser ${discard.id}` };
         }
         const trumpsAsc = [...legalCards].sort((a, b) => RANK_VALUES[a.rank] - RANK_VALUES[b.rank]);
@@ -2083,7 +2171,7 @@ export function getSuperBotCardPlayWithReason(
       // INVARIANT 2: If partner is winning with an honor (A, K, Q, J): NEVER RUFF!
       if (['A', 'K', 'Q', 'J'].includes(partnerWinningRank)) {
         if (nonTrumpCards.length > 0) {
-          const discard = getSuitPreferenceDiscard(gameState, seat, nonTrumpCards, trumpSuit);
+          const discard = getSuitPreferenceDiscard(gameState, seat, nonTrumpCards, trumpSuit, policy);
           return { card: discard, reason: `Partner winning with ${partnerWinningRank}: discarded loser ${discard.id}` };
         }
       }
@@ -2093,7 +2181,7 @@ export function getSuperBotCardPlayWithReason(
       const opp4IsVoidInTrump = !isNT ? beliefs[opp4]?.voids?.[trumpSuit] : false;
       const opp4IsVoidInLed = ledSuit ? beliefs[opp4]?.voids?.[ledSuit] : false;
       if (opp4IsVoidInTrump && opp4IsVoidInLed && nonTrumpCards.length > 0) {
-        const discard = getSuitPreferenceDiscard(gameState, seat, nonTrumpCards, trumpSuit);
+        const discard = getSuitPreferenceDiscard(gameState, seat, nonTrumpCards, trumpSuit, policy);
         return { card: discard, reason: `4th hand cannot beat partner: discarded loser ${discard.id}` };
       }
 
@@ -2111,14 +2199,14 @@ export function getSuperBotCardPlayWithReason(
             if (cheapWinningTrumps.length > 0) {
               return { card: cheapWinningTrumps[0], reason: `Ruffed with cheap trump ${cheapWinningTrumps[0].id} to protect weak lead` };
             }
-            const discard = getSuitPreferenceDiscard(gameState, seat, nonTrumpCards, trumpSuit);
+            const discard = getSuitPreferenceDiscard(gameState, seat, nonTrumpCards, trumpSuit, policy);
             return { card: discard, reason: `Preserved honor trump; discarded loser ${discard.id}` };
           }
           return { card: winningTrumps[0], reason: `Ruffed with trump ${winningTrumps[0].id}` };
         }
       }
 
-      const fallback = getSuitPreferenceDiscard(gameState, seat, nonTrumpCards.length > 0 ? nonTrumpCards : legalCards, trumpSuit);
+      const fallback = getSuitPreferenceDiscard(gameState, seat, nonTrumpCards.length > 0 ? nonTrumpCards : legalCards, trumpSuit, policy);
       return { card: fallback, reason: `Partner winning: discarded ${fallback.id}` };
     }
   }
@@ -2164,8 +2252,8 @@ export function getSuperBotCardPlayWithReason(
         }
       }
 
-      // 4. Second Hand Low on spot leads: only split touching honors that BEAT the led card!
-      if (inLedSuit.length >= 2) {
+      // 4. Second Hand Low on spot leads: split touching honors unless secondHandLowMultiplier demands strict ducking
+      if (inLedSuit.length >= 2 && secondHandLowMultiplier < 1.6) {
         if (ranks.has('K') && ranks.has('Q') && ledRankVal < RANK_VALUES['Q']) {
           const qCard = inLedSuit.find((c) => c.rank === 'Q')!;
           return { card: qCard, reason: `Second hand: split touching honors K-Q with ${qCard.id}` };
@@ -2199,7 +2287,7 @@ export function getSuperBotCardPlayWithReason(
         }
       }
       const discardPool = nonTrumpCards.length > 0 ? nonTrumpCards : legalCards;
-      const discard = getSuitPreferenceDiscard(gameState, seat, discardPool, trumpSuit);
+      const discard = getSuitPreferenceDiscard(gameState, seat, discardPool, trumpSuit, policy);
       return { card: discard, reason: `Second hand void: discarded off-suit loser ${discard.id}` };
     }
   }
@@ -2249,7 +2337,7 @@ export function getSuperBotCardPlayWithReason(
           return { card: winningTrumps[0], reason: `Third hand: ruffed opponent card with trump ${winningTrumps[0].id}` };
         }
       }
-      const discard = getSuitPreferenceDiscard(gameState, seat, legalCards, trumpSuit);
+      const discard = getSuitPreferenceDiscard(gameState, seat, legalCards, trumpSuit, policy);
       return { card: discard, reason: `Third hand void: discarded off-suit loser ${discard.id}` };
     }
   }
@@ -2283,7 +2371,7 @@ export function getSuperBotCardPlayWithReason(
 
   // Void: discard lowest off-suit card via suit-preference
   const nonTrumpCards = legalCards.filter((c) => isNT || c.suit !== trumpSuit);
-  const discard = getSuitPreferenceDiscard(gameState, seat, nonTrumpCards.length > 0 ? nonTrumpCards : legalCards, trumpSuit);
+  const discard = getSuitPreferenceDiscard(gameState, seat, nonTrumpCards.length > 0 ? nonTrumpCards : legalCards, trumpSuit, policy);
   return { card: discard, reason: `Fourth hand void: discarded off-suit loser ${discard.id}` };
 }
 
@@ -3570,26 +3658,28 @@ export function getSuperBotBidWithReason(
     const tNTNext = policy.biddingMatrix[`${nextL}_NT`];
     const minNTNextHcp = tNTNext?.minHCP ?? (14 + minL * 2);
 
-    // Level-scaled suit competition check to eliminate reckless 3-Suit / 4-Suit overbidding
+    // Level-scaled suit competition check (moderately calibrated by live biddingAggression)
+    const biddingAgg = policy.partnershipCoefficients?.biddingAggression ?? 1.15;
+    const aggHcpRelief = biddingAgg > 1.0 ? Math.min(1.5, (biddingAgg - 1.0) * 4) : 0;
     const canCompeteSuitAt = (lvl: number, hasPartnerOpen: boolean, hasPartnerPass: boolean): boolean => {
       if (lvl <= 2) {
-        if (hasPartnerOpen) return strongest.count >= 4 && (effectivePower >= 9 || combinedPower >= 20 || combinedHCP >= 21);
+        if (hasPartnerOpen) return strongest.count >= 4 && (effectivePower >= 9 - aggHcpRelief || combinedPower >= 20 - aggHcpRelief || combinedHCP >= 21 - aggHcpRelief);
         if (hasPartnerPass) return strongest.count >= 5 && (hcp >= 13 || effectivePower >= 15);
-        return strongest.count >= 5 && (hcp >= 11 || effectivePower >= 13);
+        return strongest.count >= 5 && (hcp >= 11 - aggHcpRelief || effectivePower >= 13 - aggHcpRelief);
       }
       if (lvl === 3) {
         if (hasPartnerOpen) {
           return (
-            (strongest.count >= 5 && (hcp >= 13 || (effectivePower >= 14 && combinedPower >= 26))) ||
-            (strongest.count >= 6 && effectivePower >= 13 && combinedPower >= 25)
+            (strongest.count >= 5 && (hcp >= 13 - aggHcpRelief || (effectivePower >= 14 - aggHcpRelief && combinedPower >= 25.5 - aggHcpRelief))) ||
+            (strongest.count >= 6 && effectivePower >= 12.5 - aggHcpRelief && combinedPower >= 24 - aggHcpRelief)
           );
         }
-        if (hasPartnerPass) return strongest.count >= 6 && (hcp >= 16 || effectivePower >= 19);
-        return strongest.count >= 6 && (hcp >= 15 || effectivePower >= 18);
+        if (hasPartnerPass) return strongest.count >= 6 && (hcp >= 16 - aggHcpRelief || effectivePower >= 18.5 - aggHcpRelief);
+        return strongest.count >= 6 && (hcp >= 14.5 - aggHcpRelief || effectivePower >= 17 - aggHcpRelief);
       }
       // Level 4+
-      if (hasPartnerOpen) return strongest.count >= 6 && hcp >= 15 && combinedPower >= 30;
-      return strongest.count >= 7 && hcp >= 17;
+      if (hasPartnerOpen) return strongest.count >= 6 && hcp >= 15 - aggHcpRelief && combinedPower >= 29 - aggHcpRelief;
+      return strongest.count >= 7 && hcp >= 16.5 - aggHcpRelief;
     };
 
     if (partnerOpened) {
@@ -3663,11 +3753,11 @@ export function getSuperBotBidWithReason(
     (b) => b.level <= 4 && isBidHigher(b.level, b.type, highest)
   );
 
-  if (validCandidates.length === 0) {
-    return { bid: { seat, type: 'pass' }, reason: `Passed: no legal or viable candidate bids` };
-  }
+  // 5. Expected Value (EV) Evaluation (Calibrated Smooth Curve + Live Bidding Aggression)
+  const biddingAggression = policy.partnershipCoefficients?.biddingAggression ?? 1.15;
+  const sacrificeWillingness = policy.partnershipCoefficients?.sacrificeWillingness ?? 1.0;
+  const isTrailingMatch = currentScore <= oppScore - 3 && currentScore > -7;
 
-  // 5. Expected Value (EV) Evaluation (Calibrated Bridge/Tarneeb Expectation Formula)
   let bestBidOption: { level: number; type: ContractType } | null = null;
   let maxEV = -999;
 
@@ -3713,21 +3803,33 @@ export function getSuperBotBidWithReason(
       }
     }
 
+    // Calibrated aggression bonus for playable hands with strong shape/controls or trailing score
+    // (never applied when partner passed on marginal hands or when near elimination)
+    if (!isCloseToElimination && !(partnerPassed && hcp <= 11)) {
+      const aggDelta = Math.max(-0.25, Math.min(0.45, (biddingAggression - 1.0) * 0.7));
+      const hasPlayableShape =
+        (cand.type === 'Suit' && strongest.count >= 5 && controls.controlledCount >= 2) ||
+        (cand.type === 'NT' && ntStoppers >= 3);
+      if (hasPlayableShape) {
+        expectedTricks += aggDelta;
+      }
+      if (isTrailingMatch && hasPlayableShape) {
+        expectedTricks += 0.15;
+      }
+    }
+
     expectedTricks = Math.min(13, Math.max(2, expectedTricks));
 
+    // Smooth piecewise-linear win probability curve (eliminates harsh cliff around margin = 0)
     const margin = expectedTricks - tricksNeeded;
-    const winProb =
-      margin >= 1.0
-        ? 0.95
-        : margin >= 0.5
-        ? 0.85
-        : margin >= 0.0
-        ? 0.70
-        : margin >= -0.5
-        ? 0.42
-        : margin >= -1.0
-        ? 0.18
-        : 0.05;
+    let winProb: number;
+    if (margin >= 1.0) winProb = 0.94;
+    else if (margin >= 0.5) winProb = 0.84 + (margin - 0.5) * 0.20;
+    else if (margin >= 0.0) winProb = 0.70 + margin * 0.28;
+    else if (margin >= -0.5) winProb = 0.44 + (margin + 0.5) * 0.52;
+    else if (margin >= -1.0) winProb = 0.22 + (margin + 1.0) * 0.44;
+    else if (margin >= -1.5) winProb = 0.08 + (margin + 1.5) * 0.28;
+    else winProb = 0.04;
 
     let calculatedEV = 0;
     const defTricksOverSix = Math.max(0, (13 - expectedTricks) - 6);
@@ -3752,7 +3854,12 @@ export function getSuperBotBidWithReason(
     let ev = blendedEV;
     if (isCloseToElimination) ev -= 2.0;
 
-    if (ev > 0.1 && ev > maxEV) {
+    // Live-tunable EV entry threshold: higher biddingAggression accepts slightly tighter positive shots
+    const minEvThreshold = isCloseToElimination
+      ? 0.5
+      : Math.max(-0.25, 0.1 - Math.max(0, biddingAggression - 1.0) * 0.6);
+
+    if (ev > minEvThreshold && ev > maxEV) {
       maxEV = ev;
       bestBidOption = cand;
     }
@@ -3766,8 +3873,74 @@ export function getSuperBotBidWithReason(
         level: bestBidOption.level,
         contractType: bestBidOption.type,
       },
-      reason: `Bid ${bestBidOption.level} ${bestBidOption.type} (Expected Value: +${maxEV.toFixed(2)})`,
+      reason: `Bid ${bestBidOption.level} ${bestBidOption.type} (Expected Value: ${maxEV >= 0 ? '+' : ''}${maxEV.toFixed(2)})`,
     };
+  }
+
+  // =========================================================================
+  // 6. MATCH-AWARE SACRIFICE BIDDING ("Bid to Lose" in Suit Only)
+  // When opponents hold a big contract (2 NT / 3 NT / high Suit) or a match-winning
+  // bid (oppScore + oppGain >= 10), intentionally taking a bounded Suit loss (-L)
+  // can be strictly better than letting opponents score +4/+6 or win the match!
+  // =========================================================================
+  if (
+    sacrificeWillingness > 0 &&
+    highest &&
+    highest.type === 'bid' &&
+    highest.level &&
+    highest.contractType &&
+    getTeam(highest.seat) !== myTeam
+  ) {
+    const oppLevel = highest.level;
+    const oppIsNT = highest.contractType === 'NT';
+    const oppExpectedGain = oppIsNT ? oppLevel * 2 : oppLevel;
+    const oppMatchWinThreat = oppScore + oppExpectedGain >= 10;
+
+    // Only consider sacrificing against big opponent contracts (2 NT+, 3 Suit+, or any match-winning bid)
+    const isBigOpponentThreat =
+      oppMatchWinThreat || (oppIsNT && oppLevel >= 2) || (!oppIsNT && oppLevel >= 3);
+
+    const sacLevel = oppLevel + 1;
+    const hasSacrificeShape =
+      strongest.count >= 6 ||
+      (strongest.count >= 5 && partnerOpened && (suitCounts.S === 0 || suitCounts.H === 0 || suitCounts.D === 0 || suitCounts.C === 0 || Object.values(suitCounts).some((c) => c === 1)));
+
+    if (
+      isBigOpponentThreat &&
+      hasSacrificeShape &&
+      sacLevel <= 4 &&
+      isBidHigher(sacLevel, 'Suit', highest)
+    ) {
+      // Safety guard: NEVER sacrifice into -10 self-elimination unless passing already loses the match!
+      const wouldSelfEliminate = currentScore - sacLevel <= -10;
+      if (!wouldSelfEliminate || oppMatchWinThreat) {
+        // Estimate our tricks in a Suit sacrifice (trump length + distribution prevents massive overtricks)
+        let sacExpectedTricks = 1.5 + combinedHCP * 0.24 + Math.max(0, strongest.count - 4) * 0.65;
+        if (dop > 0) sacExpectedTricks += Math.min(1.5, dop * 0.35);
+        if (partnerOpened) sacExpectedTricks += 1.0;
+        sacExpectedTricks = Math.min(11, Math.max(4, sacExpectedTricks));
+
+        const sacTricksNeeded = 6 + sacLevel;
+        const sacDefOverSix = Math.max(0, 13 - sacExpectedTricks - 6);
+        const expectedSacPenalty = -(sacLevel + sacDefOverSix);
+        const sacWinProb = sacExpectedTricks >= sacTricksNeeded ? 0.55 : sacExpectedTricks >= sacTricksNeeded - 1 ? 0.25 : 0.08;
+        const expectedSacNet = sacWinProb * sacLevel + (1 - sacWinProb) * expectedSacPenalty;
+
+        // Cost of passing: letting opponents score oppExpectedGain (or lose the match = -10)
+        const passEV = oppMatchWinThreat ? -10.0 : -oppExpectedGain;
+        const netSwingOverPass = expectedSacNet - passEV;
+        const requiredSwing = oppMatchWinThreat
+          ? 0.5 / Math.max(0.5, sacrificeWillingness)
+          : 1.4 / Math.max(0.5, sacrificeWillingness);
+
+        if (netSwingOverPass >= requiredSwing) {
+          return {
+            bid: { seat, type: 'bid', level: sacLevel, contractType: 'Suit' },
+            reason: `Sacrifice bid ${sacLevel} Suit to block opp ${oppLevel} ${highest.contractType} (${oppMatchWinThreat ? 'match-winning threat' : `+${oppExpectedGain} pt threat`}): est. net swing +${netSwingOverPass.toFixed(1)} pts`,
+          };
+        }
+      }
+    }
   }
 
   return { bid: { seat, type: 'pass' }, reason: `Passed: expected value below threshold` };

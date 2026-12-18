@@ -66,7 +66,7 @@ Open **Dev Sim Lab** from the Lobby header or table menu:
 * **Dev Notes tab**:
   * Lists all submitted written notes (`Pending Next Run` / `Analyzed`) alongside the optimizer / Gemini response for each note.
 * **Learned Policy & Bidding tab**:
-  * Displays the live `biddingMatrix` thresholds and `partnershipCoefficients` currently active at all tables.
+  * Displays both the live **bidding thresholds** (`biddingMatrix` & `partnershipCoefficients`) and the live **card-play techniques** (`honorDiscardProtection`, `declarerTrumpDrawPower`, `unsupportedLeadPenalty`, `partnerVoidLeadPriority`, `finesseAggression`, `thirdHandHighMultiplier`, `secondHandLowMultiplier`) currently active at all tables.
 
 ---
 

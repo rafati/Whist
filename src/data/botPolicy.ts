@@ -30,14 +30,18 @@ export interface PartnershipCoefficients {
   singletonBonus: number;      // Distribution points for singleton with trump fit
   doubletonBonus: number;      // Distribution points for doubleton
   supportRaiseMinHCP: number;  // Min HCP to raise partner's suit
+  biddingAggression: number;   // Multiplier for assertive bidding on playable hands (default 1.15)
+  sacrificeWillingness: number;// Willingness to take Suit sacrifices vs opponent NT/match-winning bids (default 1.0)
 }
 
 export interface TacticalParameters {
   finesseAggression: number;       // Multiplier for leading toward tenaces (AQ, KJ)
-  partnerVoidLeadPriority: number; // Multiplier for leading suits partner is void in
-  declarerTrumpDrawPower: number;  // Multiplier for declarer drawing trumps
+  partnerVoidLeadPriority: number; // Multiplier for leading suits partner is void in / singleton ruffs
+  declarerTrumpDrawPower: number;  // Aggression for declarer & partner drawing opponent trumps
   thirdHandHighMultiplier: number; // Defensive 3rd hand high force
-  secondHandLowMultiplier: number; // Defensive 2nd hand duck
+  secondHandLowMultiplier: number; // Defensive 2nd hand duck discipline
+  honorDiscardProtection: number;  // Protection against discarding K/Q/A-K honors when safe spots exist
+  unsupportedLeadPenalty: number;  // Penalty for leading weak unsupported side suits as defender
 }
 
 export interface BlunderMetrics {
@@ -181,6 +185,8 @@ export const DEFAULT_BOT_POLICY: BotPolicyData = {
     singletonBonus: 2.0,
     doubletonBonus: 1.0,
     supportRaiseMinHCP: 7.5,
+    biddingAggression: 1.15,
+    sacrificeWillingness: 1.0,
   },
   tacticalParameters: {
     finesseAggression: 1.4,
@@ -188,6 +194,8 @@ export const DEFAULT_BOT_POLICY: BotPolicyData = {
     declarerTrumpDrawPower: 1.8,
     thirdHandHighMultiplier: 1.3,
     secondHandLowMultiplier: 1.2,
+    honorDiscardProtection: 2.0,
+    unsupportedLeadPenalty: 1.6,
   },
 };
 
@@ -332,6 +340,18 @@ export function explainPolicyDiff(
       upReason: 'to require stronger hands before raising partner',
       downReason: 'to support partner more readily with fit',
     },
+    {
+      key: 'biddingAggression',
+      label: 'bidding aggression',
+      upReason: 'to bid more assertively on playable hands with a good shot of winning',
+      downReason: 'to bid more selectively and reduce failed contracts',
+    },
+    {
+      key: 'sacrificeWillingness',
+      label: 'sacrifice ("bid to lose") willingness',
+      upReason: 'to take protective Suit sacrifices more readily against big opponent NT or match-winning bids',
+      downReason: 'to reserve sacrifice bids only for extreme match-saving situations',
+    },
   ];
 
   for (const item of COEFF_LABELS) {
@@ -347,6 +367,74 @@ export function explainPolicyDiff(
       } else {
         changes.push(
           `Decreased ${item.label} from ${pVal.toFixed(2)} to ${nVal.toFixed(2)} (${diff.toFixed(2)}) ${item.downReason}.`
+        );
+      }
+    }
+  }
+
+  const TACTICAL_LABELS: Array<{
+    key: keyof TacticalParameters;
+    label: string;
+    upReason: string;
+    downReason: string;
+  }> = [
+    {
+      key: 'honorDiscardProtection',
+      label: 'honor discard protection',
+      upReason: 'to strongly protect Kings, Queens, and A-K suits from being discarded',
+      downReason: 'to allow more flexible honor discards when unblocking',
+    },
+    {
+      key: 'declarerTrumpDrawPower',
+      label: 'trump extraction aggression',
+      upReason: 'so declarer and partner draw opponent trumps earlier to prevent ruffs',
+      downReason: 'to preserve trumps longer for side-suit ruffing',
+    },
+    {
+      key: 'unsupportedLeadPenalty',
+      label: 'unsupported lead penalty',
+      upReason: 'to avoid leading weak unsupported side suits as defender',
+      downReason: 'to allow more active side-suit leads on defense',
+    },
+    {
+      key: 'partnerVoidLeadPriority',
+      label: 'partner void & ruff lead priority',
+      upReason: 'to prioritize short-suit and partner-void ruff leads on defense',
+      downReason: 'to prefer safer passive leads over speculative ruff attempts',
+    },
+    {
+      key: 'finesseAggression',
+      label: 'finesse & working-suit lead aggression',
+      upReason: 'to lead low toward tenaces and develop long working suits before cashing',
+      downReason: 'to cash established top winners earlier',
+    },
+    {
+      key: 'thirdHandHighMultiplier',
+      label: 'third-hand high pressure',
+      upReason: 'to play higher honors in 3rd seat to force out opponent winners',
+      downReason: 'to conserve 3rd-seat honors more selectively',
+    },
+    {
+      key: 'secondHandLowMultiplier',
+      label: 'second-hand low discipline',
+      upReason: 'to duck more strictly in 2nd seat and preserve honor tenaces',
+      downReason: 'to split touching honors more actively in 2nd seat',
+    },
+  ];
+
+  for (const item of TACTICAL_LABELS) {
+    const pVal = prev.tacticalParameters?.[item.key];
+    const nVal = next.tacticalParameters?.[item.key];
+    if (typeof pVal !== 'number' || typeof nVal !== 'number') continue;
+    const diff = Number((nVal - pVal).toFixed(2));
+    if (Math.abs(diff) >= 0.05) {
+      if (diff > 0) {
+        changes.push(
+          `[Card Play] Increased ${item.label} from ${pVal.toFixed(2)} to ${nVal.toFixed(2)} (+${diff.toFixed(2)}) ${item.upReason}.`
+        );
+      } else {
+        changes.push(
+          `[Card Play] Decreased ${item.label} from ${pVal.toFixed(2)} to ${nVal.toFixed(2)} (${diff.toFixed(2)}) ${item.downReason}.`
         );
       }
     }

@@ -769,27 +769,49 @@ export const SimulationModal: React.FC<SimulationModalProps> = ({ isOpen, onClos
                     <span className="text-slate-400 block mb-0.5">Partner Raise Min HCP</span>
                     <strong className="text-amber-300 font-mono text-sm">{policy.partnershipCoefficients?.supportRaiseMinHCP ?? 7.5} HCP</strong>
                   </div>
+                  <div className="bg-slate-950 p-2.5 rounded-xl border border-slate-800">
+                    <span className="text-slate-400 block mb-0.5">Bidding Aggression</span>
+                    <strong className="text-cyan-300 font-mono text-sm">{policy.partnershipCoefficients?.biddingAggression ?? 1.15}x</strong>
+                  </div>
+                  <div className="bg-slate-950 p-2.5 rounded-xl border border-slate-800">
+                    <span className="text-slate-400 block mb-0.5">Sacrifice Willingness</span>
+                    <strong className="text-amber-300 font-mono text-sm">{policy.partnershipCoefficients?.sacrificeWillingness ?? 1.0}x</strong>
+                  </div>
                 </div>
               </div>
 
-              {/* Tactical & Defensive Weights */}
+              {/* Tactical & Defensive Card-Play Techniques (Live-Tunable) */}
               <div className="bg-slate-900/60 border border-slate-800 rounded-2xl p-4 text-xs">
                 <h4 className="font-bold text-white mb-2 flex items-center gap-2">
                   <Shield className="w-4 h-4 text-emerald-400" />
-                  <span>Tactical & Defensive Signaling Multipliers</span>
+                  <span>Live Card-Play Techniques (Tactical Parameters)</span>
                 </h4>
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-[11px]">
                   <div className="bg-slate-950 p-2.5 rounded-xl border border-slate-800">
+                    <span className="text-slate-400 block mb-0.5">Honor Discard Protection</span>
+                    <strong className="text-amber-300 font-mono text-sm">{policy.tacticalParameters?.honorDiscardProtection ?? 2.0}x</strong>
+                  </div>
+                  <div className="bg-slate-950 p-2.5 rounded-xl border border-slate-800">
+                    <span className="text-slate-400 block mb-0.5">Trump Extraction Power</span>
+                    <strong className="text-emerald-300 font-mono text-sm">{policy.tacticalParameters?.declarerTrumpDrawPower ?? 1.8}x</strong>
+                  </div>
+                  <div className="bg-slate-950 p-2.5 rounded-xl border border-slate-800">
+                    <span className="text-slate-400 block mb-0.5">Unsupported Lead Penalty</span>
+                    <strong className="text-amber-300 font-mono text-sm">{policy.tacticalParameters?.unsupportedLeadPenalty ?? 1.6}x</strong>
+                  </div>
+                  <div className="bg-slate-950 p-2.5 rounded-xl border border-slate-800">
                     <span className="text-slate-400 block mb-0.5">Partner Void Ruffing</span>
-                    <strong className="text-cyan-300 font-mono text-sm">{policy.tacticalParameters?.partnerVoidLeadPriority ?? 2.2}x priority</strong>
+                    <strong className="text-cyan-300 font-mono text-sm">{policy.tacticalParameters?.partnerVoidLeadPriority ?? 2.2}x</strong>
                   </div>
                   <div className="bg-slate-950 p-2.5 rounded-xl border border-slate-800">
                     <span className="text-slate-400 block mb-0.5">Finesse Aggression</span>
                     <strong className="text-cyan-300 font-mono text-sm">{policy.tacticalParameters?.finesseAggression ?? 1.4}x</strong>
                   </div>
                   <div className="bg-slate-950 p-2.5 rounded-xl border border-slate-800">
-                    <span className="text-slate-400 block mb-0.5">Trump Extraction Power</span>
-                    <strong className="text-emerald-300 font-mono text-sm">{policy.tacticalParameters?.declarerTrumpDrawPower ?? 1.8}x</strong>
+                    <span className="text-slate-400 block mb-0.5">3rd High / 2nd Low</span>
+                    <strong className="text-emerald-300 font-mono text-sm">
+                      {policy.tacticalParameters?.thirdHandHighMultiplier ?? 1.3}x / {policy.tacticalParameters?.secondHandLowMultiplier ?? 1.2}x
+                    </strong>
                   </div>
                 </div>
               </div>

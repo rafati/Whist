@@ -17,7 +17,7 @@ import {
   setActiveBotPolicy,
 } from '../src/data/botPolicy.ts';
 import { createInitialGameState, startDealRound } from '../src/logic/gameLogic.ts';
-import { getSuperBotBidWithReason } from '../src/logic/superBot.ts';
+import { getSuitPreferenceDiscard, getSuperBotBidWithReason } from '../src/logic/superBot.ts';
 import {
   DevFeedbackNoteRecord,
   listDevFeedbackNotes,
@@ -209,7 +209,54 @@ async function runTests() {
       fs.unlinkSync(notesFile);
     }
   }
-  console.log('  ✅ Test 6 passed: dev feedback note extraction, tag adjustment & persistence round-trip\n');
+  console.log('  ✅ Test 6 passed: dev feedback note extraction, tag adjustment & persistence round-trip');
+
+  // 7. Live card-play techniques: honorDiscardProtection protects A-K suit & K honor, and explainPolicyDiff explains [Card Play] changes
+  const discardState = createInitialGameState('South');
+  discardState.phase = 'playing';
+  discardState.trumpSuit = 'NT';
+  discardState.declarer = 'South';
+  discardState.currentTrick = [{ seat: 'South', card: { id: '8D', rank: '8', suit: 'D' } }];
+  discardState.hands.North = [
+    { id: 'AH', rank: 'A', suit: 'H' },
+    { id: 'KH', rank: 'K', suit: 'H' },
+    { id: '4H', rank: '4', suit: 'H' },
+    { id: 'KS', rank: 'K', suit: 'S' },
+    { id: '3C', rank: '3', suit: 'C' },
+    { id: '5C', rank: '5', suit: 'C' },
+  ];
+  const highProtect = normalizeBotPolicy({
+    ...prev,
+    tacticalParameters: { ...prev.tacticalParameters, honorDiscardProtection: 2.4 },
+  });
+  const chosenDiscard = getSuitPreferenceDiscard(discardState, 'North', discardState.hands.North, 'NT', highProtect);
+  assert.strictEqual(chosenDiscard.suit, 'C', `Should discard from weak Clubs instead of A-K Hearts or KS (got ${chosenDiscard.id})`);
+
+  const cardPlayDiffs = explainPolicyDiff(prev, highProtect);
+  assert.ok(
+    cardPlayDiffs.some((d) => d.includes('[Card Play]') && d.includes('honor discard protection')),
+    'explainPolicyDiff should describe [Card Play] tacticalParameter changes'
+  );
+
+  const cardPlayTagCand = buildDevTagCandidate(prev, [
+    { ...sampleNote, category: 'bad_discard' },
+    { ...sampleNote, category: 'bad_trump' },
+    { ...sampleNote, category: 'bad_lead' },
+  ]);
+  assert.ok(cardPlayTagCand !== null, 'Card-play dev tags should produce a bounded candidate');
+  assert.ok(
+    cardPlayTagCand!.tacticalParameters.honorDiscardProtection > prev.tacticalParameters.honorDiscardProtection,
+    'bad_discard tag should raise honorDiscardProtection'
+  );
+  assert.ok(
+    cardPlayTagCand!.tacticalParameters.declarerTrumpDrawPower > prev.tacticalParameters.declarerTrumpDrawPower,
+    'bad_trump tag should raise declarerTrumpDrawPower'
+  );
+  assert.ok(
+    cardPlayTagCand!.tacticalParameters.unsupportedLeadPenalty > prev.tacticalParameters.unsupportedLeadPenalty,
+    'bad_lead tag should raise unsupportedLeadPenalty'
+  );
+  console.log('  ✅ Test 7 passed: live card-play techniques (honor discard protection, diffs, dev tags)\n');
 
   console.log('🎉 All Live Bot Policy Pipeline tests passed!\n');
 }
