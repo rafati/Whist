@@ -1,8 +1,8 @@
 {
-  "version": "3.5.3994",
-  "lastUpdated": "2026-12-18T19:50:29.406Z",
-  "totalSimulatedHands": 796145,
-  "totalMatchesTrained": 112500,
+  "version": "3.5.3995",
+  "lastUpdated": "2026-12-19T09:00:26.815Z",
+  "totalSimulatedHands": 796265,
+  "totalMatchesTrained": 112515,
   "blunderMetrics": {
     "partnerOvertrumpsTotal": 4,
     "deadTrumpLeadsTotal": 75
@@ -11,7 +11,7 @@
     "1_Suit": {
       "level": 1,
       "contractType": "Suit",
-      "minHCP": 9.75,
+      "minHCP": 9.5,
       "minSuitLength": 5,
       "empiricalWinRate": 0.816,
       "empiricalEV": 2.56,
@@ -20,7 +20,7 @@
     "1_NT": {
       "level": 1,
       "contractType": "NT",
-      "minHCP": 13.75,
+      "minHCP": 13.5,
       "minSuitLength": 3,
       "empiricalWinRate": 0.816,
       "empiricalEV": 2.96,
@@ -127,18 +127,18 @@
     "declarerTrumpDrawThreshold": 10
   },
   "lastChangeSummary": {
-    "previousVersion": "3.5.3993",
-    "summary": "Promoted v3.5.3994 over v3.5.3993 (cardplay_honor_protection): won 60% of duplicate boards (+3 net pts, blunders 4 <= 6) across 60 boards (30 live + 30 fresh).",
+    "previousVersion": "3.5.3994",
+    "summary": "Promoted v3.5.3995 over v3.5.3994 (assertive_opening_bids): won 80% of duplicate boards (+5 net pts, blunders 6 <= 9) across 60 boards (27 live + 30 fresh).",
     "changes": [
-      "[Card Play] Increased honor discard protection from 2.00 to 2.40 (+0.40) to strongly protect Kings, Queens, and A-K suits from being discarded.",
-      "[Card Play] Increased second-hand low discipline from 1.25 to 1.45 (+0.20) to duck more strictly in 2nd seat and preserve honor tenaces."
+      "Lowered 1-Suit minimum HCP from 9.75 to 9.50 (-0.25) to capture more makeable contracts (live 1-Suit make rate was 76% across 59 hands).",
+      "Lowered 1-NT minimum HCP from 13.75 to 13.50 (-0.25) to capture more makeable contracts (live 1-NT make rate was 70% across 63 hands)."
     ],
     "benchmark": {
-      "duplicateWinRate": 60,
-      "netPointsDiff": 3,
+      "duplicateWinRate": 80,
+      "netPointsDiff": 5,
       "boardsEvaluated": 60,
-      "liveHandsAnalyzed": 202,
-      "casualWinRate": 77.8
+      "liveHandsAnalyzed": 260,
+      "casualWinRate": 84.2
     }
   }
 }
