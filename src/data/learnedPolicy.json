@@ -1,8 +1,8 @@
 {
-  "version": "3.5.3995",
-  "lastUpdated": "2026-12-19T09:00:26.815Z",
-  "totalSimulatedHands": 796265,
-  "totalMatchesTrained": 112515,
+  "version": "3.5.3996",
+  "lastUpdated": "2026-12-20T09:05:35.647Z",
+  "totalSimulatedHands": 796385,
+  "totalMatchesTrained": 112530,
   "blunderMetrics": {
     "partnerOvertrumpsTotal": 4,
     "deadTrumpLeadsTotal": 75
@@ -109,7 +109,7 @@
     "doubletonBonus": 1.6,
     "supportRaiseMinHCP": 6,
     "biddingAggression": 1.15,
-    "sacrificeWillingness": 1
+    "sacrificeWillingness": 1.3
   },
   "tacticalParameters": {
     "finesseAggression": 1.7,
@@ -127,18 +127,17 @@
     "declarerTrumpDrawThreshold": 10
   },
   "lastChangeSummary": {
-    "previousVersion": "3.5.3994",
-    "summary": "Promoted v3.5.3995 over v3.5.3994 (assertive_opening_bids): won 80% of duplicate boards (+5 net pts, blunders 6 <= 9) across 60 boards (27 live + 30 fresh).",
+    "previousVersion": "3.5.3995",
+    "summary": "Promoted v3.5.3996 over v3.5.3995 (tactical_sacrifice_defense): won 61.1% of duplicate boards (+11 net pts, blunders 5 <= 7) across 60 boards (30 live + 30 fresh).",
     "changes": [
-      "Lowered 1-Suit minimum HCP from 9.75 to 9.50 (-0.25) to capture more makeable contracts (live 1-Suit make rate was 76% across 59 hands).",
-      "Lowered 1-NT minimum HCP from 13.75 to 13.50 (-0.25) to capture more makeable contracts (live 1-NT make rate was 70% across 63 hands)."
+      "Increased sacrifice (\"bid to lose\") willingness from 1.00 to 1.30 (+0.30) to take protective Suit sacrifices more readily against big opponent NT or match-winning bids."
     ],
     "benchmark": {
-      "duplicateWinRate": 80,
-      "netPointsDiff": 5,
+      "duplicateWinRate": 61.1,
+      "netPointsDiff": 11,
       "boardsEvaluated": 60,
-      "liveHandsAnalyzed": 260,
-      "casualWinRate": 84.2
+      "liveHandsAnalyzed": 334,
+      "casualWinRate": 75
     }
   }
 }
