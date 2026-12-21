@@ -1,8 +1,8 @@
 {
-  "version": "3.5.3997",
-  "lastUpdated": "2026-12-20T22:48:19.428Z",
-  "totalSimulatedHands": 796505,
-  "totalMatchesTrained": 112545,
+  "version": "3.5.3998",
+  "lastUpdated": "2026-12-21T10:12:17.599Z",
+  "totalSimulatedHands": 796625,
+  "totalMatchesTrained": 112560,
   "blunderMetrics": {
     "partnerOvertrumpsTotal": 4,
     "deadTrumpLeadsTotal": 75
@@ -102,7 +102,7 @@
     }
   ],
   "partnershipCoefficients": {
-    "fitBonus8Trumps": 2.3,
+    "fitBonus8Trumps": 2.45,
     "fitBonus9PlusTrumps": 3.8,
     "voidBonus": 4.5,
     "singletonBonus": 2.8,
@@ -127,17 +127,17 @@
     "declarerTrumpDrawThreshold": 10
   },
   "lastChangeSummary": {
-    "previousVersion": "3.5.3996",
-    "summary": "Promoted v3.5.3997 over v3.5.3996 (assertive_opening_bids): won 69.2% of duplicate boards (+7 net pts, blunders 6 <= 6) across 60 boards (25 live + 30 fresh).",
+    "previousVersion": "3.5.3997",
+    "summary": "Promoted v3.5.3998 over v3.5.3997 (stronger_trump_fit_bonus): won 80% of duplicate boards (+9 net pts, blunders 4 <= 5) across 60 boards (30 live + 30 fresh).",
     "changes": [
-      "Refined empirical contract statistics with no major threshold shifts."
+      "Increased 8-card trump fit bonus from 2.30 to 2.45 (+0.15) to value confirmed 8-card trump fits higher."
     ],
     "benchmark": {
-      "duplicateWinRate": 69.2,
-      "netPointsDiff": 7,
+      "duplicateWinRate": 80,
+      "netPointsDiff": 9,
       "boardsEvaluated": 60,
-      "liveHandsAnalyzed": 390,
-      "casualWinRate": 75
+      "liveHandsAnalyzed": 398,
+      "casualWinRate": 71.4
     }
   }
 }
