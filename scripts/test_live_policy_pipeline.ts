@@ -30,6 +30,7 @@ import {
   buildEvaluationBoards,
   evaluateCandidateVsChampion,
   extractDevNoteBoardStates,
+  policiesAreTunableEqual,
   shouldPromoteCandidate,
 } from './optimize_bot_live.ts';
 import fs from 'fs';
@@ -256,7 +257,29 @@ async function runTests() {
     cardPlayTagCand!.tacticalParameters.unsupportedLeadPenalty > prev.tacticalParameters.unsupportedLeadPenalty,
     'bad_lead tag should raise unsupportedLeadPenalty'
   );
-  console.log('  ✅ Test 7 passed: live card-play techniques (honor discard protection, diffs, dev tags)\n');
+  console.log('  ✅ Test 7 passed: live card-play techniques (honor discard protection, diffs, dev tags)');
+
+  // 8. Optimizer no-op clone filter: when Champion is already at 1_Suit/1_NT floor (9.50 / 13.50),
+  //    assertive_opening_bids clamps to an identical clone and MUST be excluded!
+  const flooredChamp = normalizeBotPolicy({
+    ...prev,
+    biddingMatrix: {
+      ...prev.biddingMatrix,
+      '1_Suit': { ...prev.biddingMatrix['1_Suit'], minHCP: 9.5 },
+      '1_NT': { ...prev.biddingMatrix['1_NT'], minHCP: 13.5 },
+    },
+  });
+  assert.strictEqual(policiesAreTunableEqual(flooredChamp, flooredChamp), true);
+  const filteredCands = buildCandidatePolicies(flooredChamp, {});
+  assert.ok(
+    !filteredCands.some((c) => c.name === 'assertive_opening_bids'),
+    'Clamped no-op assertive_opening_bids clone must be filtered out'
+  );
+  assert.ok(
+    filteredCands.every((c) => !policiesAreTunableEqual(c.policy, flooredChamp)),
+    'No candidate returned by buildCandidatePolicies may be tunable-identical to champion'
+  );
+  console.log('  ✅ Test 8 passed: no-op clamped candidates are filtered out (prevents v3.5.3997 bug)\n');
 
   console.log('🎉 All Live Bot Policy Pipeline tests passed!\n');
 }

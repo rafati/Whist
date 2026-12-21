@@ -122,6 +122,29 @@ function clonePolicy(p: BotPolicyData): BotPolicyData {
   return normalizeBotPolicy(JSON.parse(JSON.stringify(p)));
 }
 
+/**
+ * Returns true if two policies have identical tunable parameters (bidding minHCP,
+ * partnershipCoefficients, and tacticalParameters). Prevents evaluating or promoting
+ * clamped no-op clones of the Champion (e.g., when a parameter is already at its floor/ceiling).
+ */
+export function policiesAreTunableEqual(a: BotPolicyData, b: BotPolicyData): boolean {
+  const na = normalizeBotPolicy(a);
+  const nb = normalizeBotPolicy(b);
+
+  for (const key of Object.keys(BIDDING_HCP_BOUNDS)) {
+    const va = na.biddingMatrix[key]?.minHCP;
+    const vb = nb.biddingMatrix[key]?.minHCP;
+    if (va !== vb) return false;
+  }
+  for (const key of Object.keys(COEFF_BOUNDS) as Array<keyof BotPolicyData['partnershipCoefficients']>) {
+    if (na.partnershipCoefficients[key] !== nb.partnershipCoefficients[key]) return false;
+  }
+  for (const key of Object.keys(TACTICAL_BOUNDS) as Array<keyof BotPolicyData['tacticalParameters']>) {
+    if (na.tacticalParameters[key] !== nb.tacticalParameters[key]) return false;
+  }
+  return true;
+}
+
 function cloneGameState(state: GameState): GameState {
   return JSON.parse(JSON.stringify(state));
 }
@@ -712,7 +735,8 @@ export function buildCandidatePolicies(
   );
   candidates.push({ name: 'tactical_sacrifice_defense', policy: sacrificeDefense });
 
-  return candidates;
+  // Filter out any candidate that clamped to an exact clone of the Champion (no-op)
+  return candidates.filter((c) => !policiesAreTunableEqual(c.policy, champion));
 }
 
 /**
@@ -1053,15 +1077,15 @@ async function main() {
     `🃏 Evaluation Set: ${boards.length} duplicate boards (${devNoteBoardsCount} dev-flagged + ${liveBoardsCount} live + ${freshBoardsCount} fresh random).\n`
   );
 
-  // Generate non-AI candidates + optional dev-tag & Hybrid Gemini candidates
+  // Generate non-AI candidates + optional dev-tag & Hybrid Gemini candidates (excluding no-op clones)
   const candidates = buildCandidatePolicies(champion, liveSummary.contractStats);
   const devTagCand = buildDevTagCandidate(champion, pendingDevNotes);
-  if (devTagCand) {
+  if (devTagCand && !policiesAreTunableEqual(devTagCand, champion)) {
     candidates.unshift({ name: 'dev_feedback_tag_adjustment', policy: devTagCand });
   }
 
   const geminiSynthesis = await synthesizeGeminiCandidateFromNotes(champion, pendingDevNotes);
-  if (geminiSynthesis.candidate) {
+  if (geminiSynthesis.candidate && !policiesAreTunableEqual(geminiSynthesis.candidate, champion)) {
     console.log(`✨ [Gemini Hybrid] Proposed candidate from ${pendingDevNotes.length} dev note(s): ${geminiSynthesis.overallSummary || 'parameter refinement'}`);
     candidates.unshift({ name: 'gemini_dev_feedback_candidate', policy: geminiSynthesis.candidate });
   } else if (pendingDevNotes.length > 0 && !process.env.GEMINI_API_KEY) {
@@ -1092,6 +1116,7 @@ async function main() {
   console.log(`\n⏱️  Evaluation finished in ${((Date.now() - evalStartMs) / 1000).toFixed(1)}s.`);
 
   let promoted = false;
+  let promotedVersion: string | null = null;
   if (bestCandidate) {
     console.log(`\n🔎 Top Candidate: ${bestCandidate.name} (${bestCandidate.evalRes.decisiveWinRate}% dup win, ${bestCandidate.evalRes.netPointsDiff >= 0 ? '+' : ''}${bestCandidate.evalRes.netPointsDiff} pts)`);
     const sanityBoards = boards.slice(0, Math.min(24, boards.length));
@@ -1170,6 +1195,7 @@ async function main() {
           'utf8'
         );
         promoted = true;
+        promotedVersion = promotedPolicy.version;
       }
     }
   }
@@ -1178,18 +1204,25 @@ async function main() {
     console.log('\n✅ Champion remains unbeaten. No policy changes applied.');
   }
 
-  // Mark pending dev notes as analyzed and store optimizer/Gemini responses
+  // Mark pending dev notes as analyzed and store HONEST optimizer/Gemini responses
   if (!dryRun && pendingDevNotes.length > 0) {
+    const geminiWon = promoted && bestCandidate?.name === 'gemini_dev_feedback_candidate';
     const outcomeNote = promoted
-      ? `Promoted new policy via ${bestCandidate?.name}.`
+      ? `Promoted v${promotedVersion} via ${bestCandidate?.name}.`
       : `Champion v${champion.version} remained unbeaten across ${boards.length} duplicate boards.`;
+
     const noteUpdates = pendingDevNotes.map((n) => {
       const aiReply = geminiSynthesis.noteResponses.get(n.id);
-      const responseText = aiReply
-        ? `${aiReply} (${outcomeNote})`
-        : `Reviewed in ${boards.length}-board duplicate benchmark (${devNoteBoardsCount} flagged deals included). ${outcomeNote}${
-            process.env.GEMINI_API_KEY ? '' : ' Add GEMINI_API_KEY to GitHub Secrets for AI text analysis.'
-          }`;
+      let responseText: string;
+      if (aiReply && geminiWon) {
+        responseText = `[Promoted via Gemini v${promotedVersion}] ${aiReply}`;
+      } else if (aiReply) {
+        responseText = `[Not promoted — Gemini proposal was outscored in ${boards.length}-board benchmark; ${outcomeNote}] Gemini note: ${aiReply}`;
+      } else {
+        responseText = `Reviewed in ${boards.length}-board duplicate benchmark (${devNoteBoardsCount} flagged deals included). ${outcomeNote}${
+          process.env.GEMINI_API_KEY ? '' : ' Add GEMINI_API_KEY to GitHub Secrets for AI text analysis.'
+        }`;
+      }
       return { id: n.id, optimizerResponse: responseText };
     });
     const marked = await markDevFeedbackNotesAnalyzed(noteUpdates);

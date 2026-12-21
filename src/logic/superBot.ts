@@ -782,8 +782,9 @@ export function getMicroDDSCardPlay(
     return legalCards[0] || null;
   }
 
-  // Sample 8 belief-consistent worlds for stronger PIMC accuracy (reduces single-world artifacts)
-  const worlds = sampleConsistentDeals(gameState, seat, 8);
+  // Sample belief-consistent worlds (12 in fast <=4 card endgames, 8 for 5-6 cards)
+  const worldCount = hand.length <= 4 ? 12 : 8;
+  const worlds = sampleConsistentDeals(gameState, seat, worldCount);
   if (worlds.length === 0) return null;
 
   const myTeam = getTeam(seat);
@@ -835,12 +836,13 @@ export function getMicroDDSCardPlay(
       return score;
     }
 
-    // 3. On lead: avoid partner's first-discarded worst suit, favor declarer trump draw when >= 2 opp trumps left
+    // 3. On lead: avoid partner's first-discarded worst suit, strongly prefer cashing guaranteed masters,
+    //    and favor declarer trump draw when >= 2 opp trumps left
     if (isOpeningLead) {
       if (partnerAvoidSuit && c.suit === partnerAvoidSuit && !isMaster) score -= 35;
       if (isDeclarerTeam && isTrump && oppTrumpsLeft >= 2) score += 20;
       if (isTrump && oppTrumpsLeft === 0) score -= 50;
-      if (isMaster) score += 10;
+      if (isMaster && (!isTrump || oppTrumpsLeft > 0)) score += 35;
     }
 
     // 4. Conserve trumps and high honors when otherwise tied
@@ -1071,7 +1073,7 @@ export function getSuitPreferenceDiscard(
   const isCardMaster = (c: Card) => isMasterCard(c, gameState);
   const cardsInSuit = (s: Suit) => (gameState.hands[seat] || []).filter((c) => c.suit === s);
 
-  // Check if discarding card `c` unguards a K-x / Q-x-x or sheds from a strong A-K suit
+  // Check if discarding card `c` unguards a K-x / Q-x / Q-x-x stopper or sheds from a strong A-K suit
   const wouldUnguardHonor = (c: Card): boolean => {
     const inS = cardsInSuit(c.suit);
     const hasA = inS.some((x) => x.rank === 'A');
@@ -1079,6 +1081,7 @@ export function getSuitPreferenceDiscard(
     const hasQ = inS.some((x) => x.rank === 'Q');
     if (honorProtection >= 1.5 && hasA && hasK) return true; // Preserve A-K running/strong suit
     if (hasK && inS.length === 2 && c.rank !== 'K') return true; // K-x guard
+    if (honorProtection >= 1.5 && hasQ && inS.length === 2 && c.rank !== 'Q') return true; // Q-x doubleton stopper guard
     if (hasQ && inS.length === 3 && c.rank !== 'Q') return true; // Q-x-x guard
     if (honorProtection >= 2.2 && hasK && inS.length <= 3) return true; // Extra K-x-x guard when protection is high
     return false;
@@ -1955,24 +1958,77 @@ export function getSuperBotCardPlayWithReason(
 
     // D. PARTNERSHIP SUIT COORDINATION: "Return Partner's Suit"
     // Inspect trick history to see if partner initiated or encouraged a suit!
+    // Smart Guard: Do NOT blindly keep feeding a dead suit that was already played 2+ times,
+    // lost to opponents on its last round, and where we hold 0 honors/masters while holding a stronger working suit!
     const partnerSuitInfo = getPartnerInitiatedSuit(gameState, seat, trumpSuit);
     if (partnerSuitInfo) {
       const inPartnerSuit = legalCards.filter((c) => c.suit === partnerSuitInfo.suit);
       if (inPartnerSuit.length > 0) {
-        const ret = selectCardToReturnPartnerSuit(inPartnerSuit);
-        return {
-          card: ret.card,
-          reason: `Returned partner's initiated suit ${partnerSuitInfo.suit} (${partnerSuitInfo.reason}): ${ret.rule}`,
-        };
+        const prevTricksInPSuit = (gameState.tricksHistory || []).filter(
+          (t) => t.ledSuit === partnerSuitInfo.suit
+        );
+        const lastTrickInPSuit = prevTricksInPSuit[prevTricksInPSuit.length - 1];
+        const oppWonLastPSuit = Boolean(lastTrickInPSuit && getTeam(lastTrickInPSuit.winner) !== myTeam);
+        const iHoldHonorOrMasterInPSuit = inPartnerSuit.some(
+          (c) => isMasterCard(c, gameState) || RANK_VALUES[c.rank] >= RANK_VALUES['J']
+        );
+        const hasStrongAlternativeSuit = SUITS.some((s) => {
+          if (s === partnerSuitInfo.suit || (!isNT && s === trumpSuit)) return false;
+          const alt = legalCards.filter((c) => c.suit === s);
+          return alt.length >= 3 && alt.some((c) => isMasterCard(c, gameState) || RANK_VALUES[c.rank] >= RANK_VALUES['Q']);
+        });
+        const isDeadPartnerSuit =
+          isNT &&
+          prevTricksInPSuit.length >= 2 &&
+          oppWonLastPSuit &&
+          !iHoldHonorOrMasterInPSuit &&
+          hasStrongAlternativeSuit;
+
+        if (!isDeadPartnerSuit) {
+          const ret = selectCardToReturnPartnerSuit(inPartnerSuit);
+          return {
+            card: ret.card,
+            reason: `Returned partner's initiated suit ${partnerSuitInfo.suit} (${partnerSuitInfo.reason}): ${ret.rule}`,
+          };
+        }
       }
     }
 
     // E. STOPPER CONSERVATION INVARIANT (Anti-Burn) & WORKING SUIT DEVELOPMENT:
     // In Development Mode, isolated master cards in short suits (length <= 2) are STOPPERS/ENTRIES.
-    // They must NEVER be cashed out while an unestablished long working suit exists!
+    // Exception: An ALREADY-ESTABLISHED promoted master suit (top card is promoted non-Ace master, e.g. 9H 6H
+    // after A-K-Q-J-10 fell) should be RUN immediately instead of switching away!
     const nonTrumpHand = isNT ? hand : hand.filter((c) => c.suit !== trumpSuit);
     const suitLengths: Record<Suit, number> = { S: 0, H: 0, D: 0, C: 0 };
     for (const c of nonTrumpHand) suitLengths[c.suit]++;
+
+    // E0. Continue running already-established promoted master suits (even when length === 2!)
+    const establishedPromotedSuits = SUITS.filter((s) => {
+      if (!isNT && s === trumpSuit) return false;
+      const inS = legalCards
+        .filter((c) => c.suit === s)
+        .sort((a, b) => RANK_VALUES[b.rank] - RANK_VALUES[a.rank]);
+      if (inS.length === 0) return false;
+      const top = inS[0];
+      if (!isMasterCard(top, gameState) || top.rank === 'A') return false;
+      // Verify it's safe (in NT always safe; in Suit only if opponents have 0 trumps or no confirmed void)
+      if (!isNT && opponentTrumpsLeft > 0 && (beliefs[opp1].voids[s] || beliefs[opp2].voids[s])) {
+        return false;
+      }
+      const bothOppsVoid = beliefs[opp1].voids[s] && beliefs[opp2].voids[s];
+      return inS.length >= 2 || bothOppsVoid;
+    }).sort((a, b) => suitLengths[b] - suitLengths[a]);
+
+    if (establishedPromotedSuits.length > 0) {
+      const runSuit = establishedPromotedSuits[0];
+      const inRun = legalCards
+        .filter((c) => c.suit === runSuit)
+        .sort((a, b) => RANK_VALUES[b.rank] - RANK_VALUES[a.rank]);
+      return {
+        card: inRun[0],
+        reason: `Continued running established master suit ${runSuit}: cashed promoted master card ${inRun[0].id}`,
+      };
+    }
 
     // Convention #11: Partner's first void discard signals their WORST suit — avoid leading it
     // unless our own hand is self-sufficient in that suit (e.g., holds top master/sequence).
@@ -1983,6 +2039,26 @@ export function getSuperBotCardPlayWithReason(
       return isMasterCard(inS[0], gameState);
     };
 
+    // Suit quality scorer for working suit selection (eliminates alphabetical S>H>D>C bias & weak-suit leads!)
+    const scoreDevelopableSuit = (s: Suit): number => {
+      const inS = legalCards
+        .filter((c) => c.suit === s)
+        .sort((a, b) => RANK_VALUES[b.rank] - RANK_VALUES[a.rank]);
+      const ranks = new Set(inS.map((c) => c.rank));
+      const hcpInSuit = calculateHCP(inS);
+      const hasMaster = inS.length > 0 && isMasterCard(inS[0], gameState);
+      const hasTouchingSeq =
+        (ranks.has('K') && ranks.has('Q')) ||
+        (ranks.has('Q') && ranks.has('J')) ||
+        (ranks.has('J') && ranks.has('10'));
+      let score = inS.length * 3.0 + hcpInSuit * 1.5;
+      if (hasMaster) score += 12;
+      if (hasTouchingSeq) score += 9;
+      // Heavily penalize empty/dead suits (0 HCP and 0 masters, e.g. 9-5-3-2 or 10-8-6 under higher honors)
+      if (hcpInSuit === 0 && !hasMaster) score -= 12;
+      return score;
+    };
+
     // Suits with length >= 3 available to develop (deprioritize partner's avoided suit unless self-sufficient)
     const developableSuits = SUITS
       .filter((s) => (isNT || s !== trumpSuit) && suitLengths[s] >= 3 && legalCards.some((c) => c.suit === s))
@@ -1990,7 +2066,7 @@ export function getSuperBotCardPlayWithReason(
         const aAvoid = partnerAvoidSuit === a && !isSelfSufficientInSuit(a) ? 1 : 0;
         const bAvoid = partnerAvoidSuit === b && !isSelfSufficientInSuit(b) ? 1 : 0;
         if (aAvoid !== bAvoid) return aAvoid - bAvoid;
-        return suitLengths[b] - suitLengths[a];
+        return scoreDevelopableSuit(b) - scoreDevelopableSuit(a);
       });
 
     // F. DEVELOP PRIMARY WORKING SUIT (Longest & Strongest Suit with Length >= 3)
@@ -2137,6 +2213,20 @@ export function getSuperBotCardPlayWithReason(
       // If partner's winning card is Ace, King, or Queen: duck lowest card to conserve honors
       if (['A', 'K', 'Q'].includes(partnerWinningRank)) {
         return { card: inLedSuitAsc[0], reason: `Partner winning with ${partnerWinningRank}: ducked ${inLedSuitAsc[0].id} to conserve strength` };
+      }
+
+      // If 3rd hand and 4th-hand opponent is CONFIRMED VOID in led suit (and cannot ruff),
+      // partner has ALREADY won the trick — duck lowest card to conserve honors like J/K/A!
+      if (isThirdHand && ledSuit) {
+        const opp4 = getNextSeat(seat);
+        const opp4VoidInLed = Boolean(beliefs[opp4]?.voids?.[ledSuit]);
+        const opp4CannotRuff = isNT || ledSuit === trumpSuit || Boolean(beliefs[opp4]?.voids?.[trumpSuit]);
+        if (opp4VoidInLed && opp4CannotRuff) {
+          return {
+            card: inLedSuitAsc[0],
+            reason: `Partner winning and 4th hand (${opp4}) is confirmed void in ${ledSuit}: ducked ${inLedSuitAsc[0].id} to conserve honors`,
+          };
+        }
       }
 
       // Third Hand High when partner led spot card (3rd hand, tuned by thirdHandHighMultiplier):
