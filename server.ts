@@ -109,6 +109,7 @@ const roomPolicies = new Map<string, BotPolicyData>(); // Per-room pinned SuperB
 
 const POLICY_POLL_INTERVAL_MS = 5 * 60 * 1000; // 5 minutes
 let policyPollTimer: NodeJS.Timeout | null = null;
+let lastPolicyCheckAt = 0;
 
 function getRoomPolicy(roomId: string): BotPolicyData {
   let pinned = roomPolicies.get(roomId);
@@ -119,10 +120,28 @@ function getRoomPolicy(roomId: string): BotPolicyData {
   return pinned;
 }
 
+async function refreshBotPolicyFromDbIfStale(): Promise<void> {
+  if (!getTelemetryPool()) return;
+  const now = Date.now();
+  if (now - lastPolicyCheckAt < POLICY_POLL_INTERVAL_MS) return;
+  lastPolicyCheckAt = now;
+  try {
+    const latest = await getActiveBotPolicyFromDb();
+    const current = getActiveBotPolicy();
+    if (latest && latest.version !== current.version) {
+      setActiveBotPolicy(latest);
+      console.log(`🔄 [BotPolicy] Hot-reloaded SuperBot policy: v${current.version} -> v${latest.version}`);
+    }
+  } catch (err) {
+    console.warn('[BotPolicy] Background policy poll failed:', err);
+  }
+}
+
 async function hydrateAndWatchBotPolicy(): Promise<void> {
   if (!getTelemetryPool()) return;
 
   try {
+    lastPolicyCheckAt = Date.now();
     const dbPolicy = await getActiveBotPolicyFromDb();
     if (dbPolicy) {
       setActiveBotPolicy(dbPolicy);
@@ -146,16 +165,9 @@ async function hydrateAndWatchBotPolicy(): Promise<void> {
 
   if (policyPollTimer) clearInterval(policyPollTimer);
   policyPollTimer = setInterval(async () => {
-    try {
-      const latest = await getActiveBotPolicyFromDb();
-      const current = getActiveBotPolicy();
-      if (latest && latest.version !== current.version) {
-        setActiveBotPolicy(latest);
-        console.log(`🔄 [BotPolicy] Hot-reloaded SuperBot policy: v${current.version} -> v${latest.version}`);
-      }
-    } catch (err) {
-      console.warn('[BotPolicy] Background policy poll failed:', err);
-    }
+    // Skip DB polling when no players are connected so Neon can scale to zero (saves free compute hours!)
+    if (clientSockets.size === 0) return;
+    await refreshBotPolicyFromDbIfStale();
   }, POLICY_POLL_INTERVAL_MS);
   policyPollTimer.unref();
 }
@@ -1106,6 +1118,8 @@ function executeDealRound(room: Room, dealerSeat: Seat, roundNumber?: number) {
   // Pin the latest active bot policy at the start of a new match (round 1) so mid-match behavior never shifts
   if (roundNumber === 1 || !roomPolicies.has(room.id)) {
     roomPolicies.set(room.id, getActiveBotPolicy());
+    // Trigger an async background refresh from Neon if stale so the next match picks up any new policy
+    void refreshBotPolicyFromDbIfStale();
   }
 
   // Clear any existing misdeal timer, bot timer, turn timer, or matchmaking timer for this room
