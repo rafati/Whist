@@ -1,8 +1,8 @@
 {
-  "version": "3.5.3998",
-  "lastUpdated": "2026-12-21T10:12:17.599Z",
-  "totalSimulatedHands": 796625,
-  "totalMatchesTrained": 112560,
+  "version": "3.5.3999",
+  "lastUpdated": "2026-12-22T09:57:59.330Z",
+  "totalSimulatedHands": 796745,
+  "totalMatchesTrained": 112575,
   "blunderMetrics": {
     "partnerOvertrumpsTotal": 4,
     "deadTrumpLeadsTotal": 75
@@ -104,8 +104,8 @@
   "partnershipCoefficients": {
     "fitBonus8Trumps": 2.45,
     "fitBonus9PlusTrumps": 3.8,
-    "voidBonus": 4.5,
-    "singletonBonus": 2.8,
+    "voidBonus": 3.8,
+    "singletonBonus": 2.65,
     "doubletonBonus": 1.6,
     "supportRaiseMinHCP": 6,
     "biddingAggression": 1.15,
@@ -127,17 +127,18 @@
     "declarerTrumpDrawThreshold": 10
   },
   "lastChangeSummary": {
-    "previousVersion": "3.5.3997",
-    "summary": "Promoted v3.5.3998 over v3.5.3997 (stronger_trump_fit_bonus): won 80% of duplicate boards (+9 net pts, blunders 4 <= 5) across 60 boards (30 live + 30 fresh).",
+    "previousVersion": "3.5.3998",
+    "summary": "Promoted v3.5.3999 over v3.5.3998 (conservative_distribution_points): won 71.4% of duplicate boards (+5 net pts, blunders 4 <= 4) across 60 boards (29 live + 30 fresh).",
     "changes": [
-      "Increased 8-card trump fit bonus from 2.30 to 2.45 (+0.15) to value confirmed 8-card trump fits higher."
+      "Decreased void distribution bonus from 4.50 to 3.80 (-0.70) to curb overbidding on weak distributional hands.",
+      "Decreased singleton distribution bonus from 2.80 to 2.65 (-0.15) to avoid over-counting singletons without enough honors."
     ],
     "benchmark": {
-      "duplicateWinRate": 80,
-      "netPointsDiff": 9,
+      "duplicateWinRate": 71.4,
+      "netPointsDiff": 5,
       "boardsEvaluated": 60,
-      "liveHandsAnalyzed": 398,
-      "casualWinRate": 71.4
+      "liveHandsAnalyzed": 425,
+      "casualWinRate": 77.3
     }
   }
 }
