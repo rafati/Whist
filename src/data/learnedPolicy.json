@@ -1,8 +1,8 @@
 {
-  "version": "3.5.3999",
-  "lastUpdated": "2026-12-22T09:57:59.330Z",
-  "totalSimulatedHands": 796745,
-  "totalMatchesTrained": 112575,
+  "version": "3.5.4000",
+  "lastUpdated": "2026-12-23T09:40:50.177Z",
+  "totalSimulatedHands": 796865,
+  "totalMatchesTrained": 112590,
   "blunderMetrics": {
     "partnerOvertrumpsTotal": 4,
     "deadTrumpLeadsTotal": 75
@@ -114,7 +114,7 @@
   "tacticalParameters": {
     "finesseAggression": 1.7,
     "partnerVoidLeadPriority": 3,
-    "declarerTrumpDrawPower": 2.4,
+    "declarerTrumpDrawPower": 2.75,
     "thirdHandHighMultiplier": 1.45,
     "secondHandLowMultiplier": 1.45,
     "honorDiscardProtection": 2.4,
@@ -127,18 +127,17 @@
     "declarerTrumpDrawThreshold": 10
   },
   "lastChangeSummary": {
-    "previousVersion": "3.5.3998",
-    "summary": "Promoted v3.5.3999 over v3.5.3998 (conservative_distribution_points): won 71.4% of duplicate boards (+5 net pts, blunders 4 <= 4) across 60 boards (29 live + 30 fresh).",
+    "previousVersion": "3.5.3999",
+    "summary": "Promoted v3.5.4000 over v3.5.3999 (cardplay_trump_extraction): won 69.2% of duplicate boards (+11 net pts, blunders 5 <= 5) across 60 boards (30 live + 30 fresh).",
     "changes": [
-      "Decreased void distribution bonus from 4.50 to 3.80 (-0.70) to curb overbidding on weak distributional hands.",
-      "Decreased singleton distribution bonus from 2.80 to 2.65 (-0.15) to avoid over-counting singletons without enough honors."
+      "[Card Play] Increased trump extraction aggression from 2.40 to 2.75 (+0.35) so declarer and partner draw opponent trumps earlier to prevent ruffs."
     ],
     "benchmark": {
-      "duplicateWinRate": 71.4,
-      "netPointsDiff": 5,
+      "duplicateWinRate": 69.2,
+      "netPointsDiff": 11,
       "boardsEvaluated": 60,
-      "liveHandsAnalyzed": 425,
-      "casualWinRate": 77.3
+      "liveHandsAnalyzed": 493,
+      "casualWinRate": 86.4
     }
   }
 }
