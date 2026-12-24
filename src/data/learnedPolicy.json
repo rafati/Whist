@@ -1,8 +1,8 @@
 {
-  "version": "3.5.4000",
-  "lastUpdated": "2026-12-23T09:40:50.177Z",
-  "totalSimulatedHands": 796865,
-  "totalMatchesTrained": 112590,
+  "version": "3.5.4001",
+  "lastUpdated": "2026-12-24T09:59:04.723Z",
+  "totalSimulatedHands": 796985,
+  "totalMatchesTrained": 112605,
   "blunderMetrics": {
     "partnerOvertrumpsTotal": 4,
     "deadTrumpLeadsTotal": 75
@@ -113,12 +113,12 @@
   },
   "tacticalParameters": {
     "finesseAggression": 1.7,
-    "partnerVoidLeadPriority": 3,
+    "partnerVoidLeadPriority": 3.25,
     "declarerTrumpDrawPower": 2.75,
     "thirdHandHighMultiplier": 1.45,
     "secondHandLowMultiplier": 1.45,
     "honorDiscardProtection": 2.4,
-    "unsupportedLeadPenalty": 1.6
+    "unsupportedLeadPenalty": 1.95
   },
   "defenseParameters": {
     "secondHandLowDucking": 1.15,
@@ -127,17 +127,18 @@
     "declarerTrumpDrawThreshold": 10
   },
   "lastChangeSummary": {
-    "previousVersion": "3.5.3999",
-    "summary": "Promoted v3.5.4000 over v3.5.3999 (cardplay_trump_extraction): won 69.2% of duplicate boards (+11 net pts, blunders 5 <= 5) across 60 boards (30 live + 30 fresh).",
+    "previousVersion": "3.5.4000",
+    "summary": "Promoted v3.5.4001 over v3.5.4000 (cardplay_defensive_leads): won 69.2% of duplicate boards (+15 net pts, blunders 5 <= 5) across 60 boards (30 live + 30 fresh).",
     "changes": [
-      "[Card Play] Increased trump extraction aggression from 2.40 to 2.75 (+0.35) so declarer and partner draw opponent trumps earlier to prevent ruffs."
+      "[Card Play] Increased unsupported lead penalty from 1.60 to 1.95 (+0.35) to avoid leading weak unsupported side suits as defender.",
+      "[Card Play] Increased partner void & ruff lead priority from 3.00 to 3.25 (+0.25) to prioritize short-suit and partner-void ruff leads on defense."
     ],
     "benchmark": {
       "duplicateWinRate": 69.2,
-      "netPointsDiff": 11,
+      "netPointsDiff": 15,
       "boardsEvaluated": 60,
-      "liveHandsAnalyzed": 493,
-      "casualWinRate": 86.4
+      "liveHandsAnalyzed": 500,
+      "casualWinRate": 84.2
     }
   }
 }
